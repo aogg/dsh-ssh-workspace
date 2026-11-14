@@ -408,7 +408,6 @@ const translations = {
   'float.subEmptyHint': 'empty hint',
   'float.add': 'add…',
   'float.manage': 'manage…',
-  'float.exit': 'exit floating',
   'float.stateFloating': '浮动中',
   'float.stateMounted': '已挂载',
   'float.stateUnmounted': '未挂载',
@@ -603,7 +602,7 @@ console.log('\n[injection appends after every existing item]')
   check('a missing host is labelled as such', texts.some(text => text.includes('主机缺失')), JSON.stringify(texts))
   check('the add action is present', texts.some(text => text.includes('add…')), JSON.stringify(texts))
   check('the manage action is present', texts.some(text => text.includes('manage…')), JSON.stringify(texts))
-  check('the exit action is absent while nothing floats', !texts.some(text => text.includes('exit floating')), JSON.stringify(texts))
+  check('the exit action is absent from the submenu', !texts.some(text => text.includes('exit floating')), JSON.stringify(texts))
   check('the entries appear before the separators and actions',
     entryRows[0].textContent.includes('alpha · box'), entryRows[0].textContent)
 
@@ -625,7 +624,7 @@ console.log('\n[injection appends after every existing item]')
     sub.querySelectorAll('[role="menuitem"]').length === entriesBefore,
     `${sub.querySelectorAll('[role="menuitem"]').length} vs ${entriesBefore}`)
 
-  console.log('\n[submenu: the floating entry and its exit action]')
+  console.log('\n[submenu: the floating entry state, and never an exit action]')
   lastStatusStub.push({ id: 'w-alpha', path: 'ssh://box/srv/alpha', title: 'Alpha', sessionIds: ['s1'] })
   floating.enterFloating(floatingPayload.items[0], 'w-alpha')
   // Selecting an entry closes the menu, so the next open repaints from state.
@@ -634,14 +633,14 @@ console.log('\n[injection appends after every existing item]')
   const floatingTexts = [...sub.querySelectorAll('[role="menuitem"]')].map(button => button.textContent)
   check('the entry currently floating is marked as such',
     floatingTexts.some(text => text.includes('浮动中')), JSON.stringify(floatingTexts))
-  check('an exit action appears while floating',
-    floatingTexts.some(text => text.includes('exit floating')), JSON.stringify(floatingTexts))
+  check('no exit action even while floating (the row was removed from the submenu)',
+    !floatingTexts.some(text => text.includes('exit floating')), JSON.stringify(floatingTexts))
   floating.exitFloating()
   lastStatusStub.length = 0
   await floating.refreshFloatingEntries()
   await flush()
   const afterExit = [...sub.querySelectorAll('[role="menuitem"]')].map(button => button.textContent)
-  check('the exit action disappears once floating is left',
+  check('still no exit action after floating is left',
     !afterExit.some(text => text.includes('exit floating')), JSON.stringify(afterExit))
 
   console.log('\n[submenu: hover opens and a sibling row closes]')
@@ -756,6 +755,60 @@ console.log('\n[add dialog: an unwritable directory blocks the save]')
     (source.match(/'remote\.notWritable':/g) ?? []).length === 2)
   check('the unused hostEditable variable is gone (this dialog has no default-path step)',
     !addDialog.includes('hostEditable'))
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n[exit row removed, pointer-leave auto close]')
+
+{
+  // Two source pins, not a live render: (a) the exit row was deleted from the
+  // submenu — leaving floating now happens only through the card's head ×, the
+  // manage dialog's delete and the click bridge; (b) the submenu must also
+  // close when the pointer merely leaves the block for page whitespace (the
+  // DOM double has no real enter/leave transition machinery, so the wiring is
+  // pinned here the same way the dialog's guards above are).
+  check('the float.exit key is gone from both locales',
+    (source.match(/'float\.exit':/g) ?? []).length === 0,
+    String((source.match(/'float\.exit':/g) ?? []).length))
+  check('FLOAT_EXIT_SVG has no remaining reference',
+    !source.includes('FLOAT_EXIT_SVG'))
+  check('the submenu no longer renders an exit item',
+    !floatingSource.includes("translate('float.exit')"))
+  check('exitFloating itself is kept (the card close button still uses it)',
+    floatingSource.includes('function exitFloating') &&
+      (floatingSource.match(/exitFloating\(\)/g) ?? []).length >= 2,
+    String((floatingSource.match(/exitFloating\(\)/g) ?? []).length))
+
+  check('the injected row binds mouseleave',
+    floatingSource.includes("holder.addEventListener('mouseleave', onHolderMouseLeave)"))
+  check('...and mouseenter to cancel the pending close',
+    floatingSource.includes("holder.addEventListener('mouseenter', onHolderMouseEnter)"))
+  check('the grace period is ~220ms',
+    floatingSource.includes('const LEAVE_CLOSE_DELAY = 220'))
+  const leaveStart = floatingSource.indexOf('const onHolderMouseLeave = () => {')
+  const enterStart = floatingSource.indexOf('const onHolderMouseEnter = () => {')
+  const leaveBody = leaveStart < 0 || enterStart < 0 ? '' : floatingSource.slice(leaveStart, enterStart)
+  check('leaving arms a delayed close (setTimeout before closeFloatingSubmenu)',
+    leaveBody.includes('setTimeout') &&
+      leaveBody.indexOf('setTimeout') < leaveBody.indexOf('closeFloatingSubmenu()'),
+    leaveBody)
+  const teardownStart = floatingSource.indexOf('const onHolderMouseEnter = () => {')
+  const teardownEnd = floatingSource.indexOf('const teardownInjection = () => {')
+  const enterBody = teardownStart < 0 || teardownEnd < 0 ? '' : floatingSource.slice(teardownStart, teardownEnd)
+  check('re-entering only cancels the timer (never closes by itself)',
+    enterBody.includes('clearLeaveTimer()') && !enterBody.includes('closeFloatingSubmenu'),
+    enterBody)
+  const injectStart = floatingSource.indexOf('const teardownInjection = () => {')
+  const injectEnd = floatingSource.indexOf('const onGlobalKeyDown', injectStart)
+  const teardownBody = injectStart < 0 || injectEnd < 0 ? '' : floatingSource.slice(injectStart, injectEnd)
+  check('teardown removes the holder enter/leave listeners',
+    teardownBody.includes("removeEventListener('mouseleave', onHolderMouseLeave)") &&
+      teardownBody.includes("removeEventListener('mouseenter', onHolderMouseEnter)"),
+    teardownBody)
+  check('teardown clears the pending leave timer (no dangling close)',
+    teardownBody.includes('clearLeaveTimer()'))
+  check('the dispose path clears the timer too (after clearPending)',
+    floatingSource.includes('clearPending()\n        clearLeaveTimer()'))
 }
 
 // ---------------------------------------------------------------------------
