@@ -591,6 +591,11 @@ console.log('\n[injection appends after every existing item]')
   const sub = wrap.querySelector('[data-sshwsp-float-submenu]')
   check('a nested menu opened', sub !== null && sub.hasAttribute('data-sshwsp-float-open'))
   check('the submenu is a nested role=menu', sub.getAttribute('role') === 'menu')
+  check('the submenu container carries the sshwsp-fsub class (the CSS positions, hides, flips and bridges on it)',
+    sub !== null && sub.className === 'sshwsp-fsub', sub === null ? 'no submenu' : sub.className)
+  check('...and the class is pinned at the creation site (source contract)',
+    floatingSource.includes("sub.className = 'sshwsp-fsub'"),
+    "sub.className = 'sshwsp-fsub' missing from the floating section")
   const entryRows = [...sub.querySelectorAll('[role="menuitem"]')].filter(button => button.className === 'sshwsp-fitem')
   const texts = entryRows.map(button => button.textContent)
   check('the configured entries are listed with their generated names',
