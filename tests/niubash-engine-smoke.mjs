@@ -23,9 +23,14 @@
  *   4. **kickNiubashAutoDeploy** — the gate matrix (win + `niubashAutoDeploy`
  *      + no record → one kick; concurrent second kick is a no-op; a record
  *      stands down; non-win/unconfigured/disposed are no-ops; a failure is
- *      recorded and clears the in-flight guard so the next connection can
- *      retry once) with the placement pinned to the user-directory default;
- *   5. **acquire** — a NEW connection kicks exactly once (a scripted ssh2
+ *      recorded and clears the guard so the next connection can retry once)
+ *      with the placement pinned to the user-directory default;
+ *   5. **the job registry** — one run per alias, snapshots that carry exactly
+ *      the documented fields (no controller, no promise), `cancel` as the ONE
+ *      cancellation (settles as cancelled, no degraded diagnostic), `dispose`
+ *      aborting an airborne run, and the auto-deploy kick sharing that same
+ *      per-alias guard with a manual `startNiubashJob` in both directions;
+ *   6. **acquire** — a NEW connection kicks exactly once (a scripted ssh2
  *      client takes the handshake's place — no socket), a cache hit never
  *      kicks.
  *
@@ -456,8 +461,9 @@ function kickHarness (storeLabel) {
     store.entryStore.create({ alias: 'auto-win', host: 'h.example', user: 'u', auth: { kind: 'agent' }, os: 'win', niubashAutoDeploy: true })
     const kicked = engine.kickNiubashAutoDeploy('auto-win')
     check('win + niubashAutoDeploy + no record → the kick starts', kicked === true, String(kicked))
-    check('the kick is registered in flight immediately (the shared guard)', engine.niubashAutoDeploying.has('auto-win'))
-    await until(() => !engine.niubashAutoDeploying.has('auto-win'))
+    check('the kick is registered as a running JOB immediately (the shared guard)',
+      engine.niubashJobOf('auto-win')?.running === true)
+    await until(() => engine.niubashJobOf('auto-win')?.running !== true)
     check('the kicked deployment targets the user-directory placement (the receipt stat names it)',
       touched.statPaths[0] === `/C:/Users/u/.dsh/runtimes/plugins/dsh-ssh-workspace/niubash/.provisioned.json`
       && touched.statPaths[0].includes(NIUBASH_RUNTIME_RELATIVE.replaceAll('\\', '/')),
@@ -465,16 +471,16 @@ function kickHarness (storeLabel) {
     check('the offline failure is recorded as a degraded diagnostic (never silent)',
       engine.diagnostics.list().some(entry => entry.kind === KINDS.degraded && entry.message.includes('niubash auto-deploy failed')),
       JSON.stringify(engine.diagnostics.list().map(entry => entry.message)))
-    check('the in-flight guard cleared after the failure (the next connection may retry once)',
-      !engine.niubashAutoDeploying.has('auto-win'))
+    check('the guard cleared after the failure (the next connection may retry once)',
+      engine.niubashJobOf('auto-win')?.running === false)
     check('a kick after a failure starts again (键删后可再补一次)', engine.kickNiubashAutoDeploy('auto-win') === true)
-    await until(() => !engine.niubashAutoDeploying.has('auto-win'))
+    await until(() => engine.niubashJobOf('auto-win')?.running !== true)
 
     // A record that raced in (a dialog init finishing first) stands the kick down.
     const record = { path: 'C:\\Users\\u\\x\\bash.exe', root: 'C:\\Users\\u\\x', version: '9', sha256: 'a'.repeat(64), provisionedAt: Date.now() }
     store.entryStore.mutateHosts(entries => entries.map(entry => entry.alias === 'auto-win' ? { ...entry, bashProvisioned: record } : entry))
     check('a bashProvisioned record stands the kick down (the recorded target owns the deployment)',
-      engine.kickNiubashAutoDeploy('auto-win') === false && !engine.niubashAutoDeploying.has('auto-win'))
+      engine.kickNiubashAutoDeploy('auto-win') === false && engine.niubashJobOf('auto-win')?.running === false)
   } finally {
     engine.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -506,13 +512,145 @@ function kickHarness (storeLabel) {
     const first = engine.kickNiubashAutoDeploy('auto-win')
     const second = engine.kickNiubashAutoDeploy('auto-win')
     check('a second kick while one is airborne is a no-op', first === true && second === false, `${first}/${second}`)
-    check('exactly one run is in flight', engine.niubashAutoDeploying.has('auto-win'))
+    check('exactly one run is in flight', engine.niubashJobOf('auto-win')?.running === true)
     release('cmd')
-    await until(() => !engine.niubashAutoDeploying.has('auto-win'))
+    await until(() => engine.niubashJobOf('auto-win')?.running !== true)
     check('the airborne run settled (failure recorded; the guard is one-deep, not sticky)',
       engine.diagnostics.list().some(entry => entry.message.includes('niubash auto-deploy failed')))
   } finally {
     engine.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n[the job registry: one run per alias, snapshots, cancel, shared guard]')
+
+/** A real engine whose provisioner dependency surface is scripted. */
+function jobHarness (label) {
+  const { store, home } = hermeticStore(label)
+  const engine = new SshWorkspaceEngine({ store })
+  const held = { signals: [], release: undefined }
+  engine.loginDialect = (alias, options) => new Promise((resolve, reject) => {
+    held.signals.push(options?.signal)
+    held.release = resolve
+    options?.signal?.addEventListener('abort', () => reject(options.signal.reason ?? new Error('aborted')))
+  })
+  return { engine, store, home, held }
+}
+
+{
+  const { engine, store, home, held } = jobHarness('job-shape')
+  try {
+    store.entryStore.create({ alias: 'jwin', host: 'h.example', user: 'u', auth: { kind: 'agent' }, os: 'win' })
+    check('a host that never ran has no job at all', engine.niubashJobOf('jwin') === null)
+    const started = engine.startNiubashJob('jwin', { placement: 'custom', installRoot: 'D:\\runtimes\\niubash', source: 'manual' })
+    check('startNiubashJob reports the run it started', started.started === true && started.alreadyRunning === false)
+    const job = engine.niubashJobOf('jwin')
+    check('the snapshot carries the placement, the install root and the source',
+      job.placement === 'custom' && job.installRoot === 'D:\\runtimes\\niubash'
+      && job.source === 'manual' && job.running === true && job.finishedAt === null, JSON.stringify(job))
+    check('the snapshot exposes exactly the documented fields (no controller / promise leaks)',
+      JSON.stringify(Object.keys(job).sort())
+        === JSON.stringify(['alias', 'cancelled', 'error', 'finishedAt', 'installRoot', 'ok', 'placement', 'result', 'running', 'source', 'startedAt'].sort()),
+      JSON.stringify(Object.keys(job)))
+    const list = engine.niubashJobList()
+    check('the panel-facing list is snapshots too (same shape, one entry here)',
+      list.length === 1 && JSON.stringify(Object.keys(list[0]).sort()) === JSON.stringify(Object.keys(job).sort()),
+      JSON.stringify(list))
+    const second = engine.startNiubashJob('jwin', { placement: 'user', source: 'manual' })
+    check('a second start while one is airborne is a no-op naming the SAME run',
+      second.started === false && second.alreadyRunning === true && second.job.startedAt === job.startedAt,
+      JSON.stringify(second))
+    held.release('posix')
+    await until(() => engine.niubashJobOf('jwin')?.running !== true)
+    const settled = engine.niubashJobOf('jwin')
+    check('a refused host settles as a FAILURE (never as a cancel) with the reason kept',
+      settled.ok === false && settled.cancelled === false && settled.error.includes('cmd.exe login shell')
+      && typeof settled.finishedAt === 'number', JSON.stringify(settled))
+  } finally {
+    engine.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+{
+  // The shared guard is the whole point of one registry: an auto-deploy kick and
+  // a manual init can never publish two trees against the same host.
+  const { engine, store, home, held } = jobHarness('job-shared')
+  try {
+    store.entryStore.create({ alias: 'share', host: 'h.example', user: 'u', auth: { kind: 'agent' }, os: 'win', niubashAutoDeploy: true })
+    const started = engine.startNiubashJob('share', { placement: 'user', source: 'manual' })
+    check('a manual run is airborne', started.started === true)
+    check('an auto-deploy kick stands down behind the manual run (one guard, not two)',
+      engine.kickNiubashAutoDeploy('share') === false)
+    held.release('posix')
+    await until(() => engine.niubashJobOf('share')?.running !== true)
+
+    let release
+    engine.loginDialect = (alias, options) => new Promise((resolve, reject) => {
+      release = resolve
+      options?.signal?.addEventListener('abort', () => reject(options.signal.reason ?? new Error('aborted')))
+    })
+    check('the auto kick starts once the manual run settled', engine.kickNiubashAutoDeploy('share') === true)
+    const manual = engine.startNiubashJob('share', { placement: 'user', source: 'manual' })
+    check('...and a manual init while the auto run is airborne joins it instead of racing it',
+      manual.started === false && manual.alreadyRunning === true && manual.job?.source === 'auto',
+      JSON.stringify(manual))
+    release('posix')
+    await until(() => engine.niubashJobOf('share')?.running !== true)
+  } finally {
+    engine.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+{
+  // Cancel: the ONLY cancellation. It aborts the provisioner through the job's
+  // own signal, settles as `cancelled` (not as a failure), and leaves NO
+  // degraded diagnostic — a user's decision is not a fault.
+  const { engine, store, home, held } = jobHarness('job-cancel')
+  try {
+    store.entryStore.create({ alias: 'cwin', host: 'h.example', user: 'u', auth: { kind: 'agent' }, os: 'win' })
+    engine.startNiubashJob('cwin', { placement: 'user', source: 'manual' })
+    const verdict = engine.cancelNiubashJob('cwin')
+    check('cancel reports the running job and aborts it',
+      verdict.cancelled === true && verdict.job.cancelled === true
+      && held.signals.length === 1 && held.signals[0].aborted === true, JSON.stringify(verdict))
+    await until(() => engine.niubashJobOf('cwin')?.running !== true)
+    const settled = engine.niubashJobOf('cwin')
+    check('a cancelled job settles as cancelled with no error message',
+      settled.cancelled === true && settled.ok === false && settled.error === null, JSON.stringify(settled))
+    check('a cancellation records NO degraded diagnostic (the user asked for it)',
+      !engine.diagnostics.list().some(entry => entry.kind === KINDS.degraded && entry.message.includes('niubash')),
+      JSON.stringify(engine.diagnostics.list().map(entry => entry.message)))
+    const again = engine.cancelNiubashJob('cwin')
+    check('cancelling nothing is a no-op that still reports the settled snapshot',
+      again.cancelled === false && again.job.running === false, JSON.stringify(again))
+    check('an alias that never ran cancels to a null job',
+      engine.cancelNiubashJob('nobody').cancelled === false && engine.cancelNiubashJob('nobody').job === null)
+  } finally {
+    engine.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+{
+  // A HOST THAT IS DISPOSED must not keep provisioning against a torn-down pool.
+  const { engine, store, home, held } = jobHarness('job-dispose')
+  let disposedEngine = engine
+  try {
+    store.entryStore.create({ alias: 'dwin', host: 'h.example', user: 'u', auth: { kind: 'agent' }, os: 'win' })
+    engine.startNiubashJob('dwin', { placement: 'user', source: 'manual' })
+    engine.dispose()
+    check('disposing the engine aborts the airborne job', held.signals[0]?.aborted === true)
+    await until(() => disposedEngine.niubashJobOf('dwin')?.running !== true)
+    check('...which settles as cancelled, and no new run starts on a disposed engine',
+      disposedEngine.niubashJobOf('dwin')?.cancelled === true
+      && disposedEngine.startNiubashJob('dwin', { placement: 'user' }).started === false,
+      JSON.stringify(disposedEngine.niubashJobOf('dwin')))
+  } finally {
+    disposedEngine.dispose()
     rmSync(home, { recursive: true, force: true })
   }
 }

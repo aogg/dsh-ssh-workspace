@@ -39,7 +39,7 @@
 | `defaultPath` | 可选字符串。面板「新建远程工作区」在该主机上浏览目录的**初始位置**（编辑器里的「新增工作区默认目录」），缺省 / 留空则打开 SSH 登录目录，字段不落盘。可在面板里浏览选定：新建工作区时勾选「设为本主机默认目录」，或在主机编辑器里用「选择…」按钮。保存时规范化：`\` 折算为 `/`、盘符路径补前导 `/`（`D:/code` → `/D:/code`）、折叠连续 `/`、除根 `/` 与裸盘符根（规范化为 `/D:/`）外去掉尾部 `/`；规范化后不是绝对路径的值会被拒绝（400）。示例：`/home/user` 或 `/D:/code/www` |
 | `proxyJump` | 非空时解析明确拒绝（见下） |
 | `bashProvisioned` | 可选对象，**由初始化流程写入**（面板的「初始化 Niubash」弹窗或 `ssh_workspace_bash action=provision`，经 `mutateHosts`），编辑器不碰：`{ path, root, version, sha256, provisionedAt, releaseTag?, placement? }` 记录部署到该主机的钉版 bash 载荷（可执行文件路径、部署树根、版本、归档 sha256、时间；`releaseTag` 是 niubash 的 GitHub release tag，`placement` 是放置方式 `project` / `user` / `custom` / `legacy`——老版本写入的记录没有这两个字段，**缺省不影响记录的可信度**）。它是 bash 解析的第二优先级，让部署在重启后仍然生效；形状损坏的记录按「未部署」降级（引擎回落到探测 / cmd），面板删除主机时随之消失 |
-| `niubashAutoDeploy` | 可选布尔，**win 主机专用**。开启后，保存条目时（以及该主机每次**新连接建立**时）若尚无 `bashProvisioned` 记录，插件会在**后台**自动部署一次 Niubash 载荷到默认目标 `<用户目录>\.dsh\runtimes\plugins\dsh-ssh-workspace\niubash\`（`placement: 'user'`；条目已记录目标时以记录为准、不再重复部署）——HTTP 响应与挂载流程**都不等待**它，结果经既有诊断日志、引擎 presence 缓存与「初始化 Niubash」弹窗的状态查询可见。**一次连接至多一次**：失败记诊断、不重试风暴，下次新连接可再补一次，或由用户在弹窗手动初始化。缺省 = 关闭（不落盘 `false`）；编辑器以复选框呈现（新建主机默认勾选、已有主机回显存储值、已初始化置灰），勾掉即删除该字段。详见下节「Niubash 三级加载路径与初始化」 |
+| `niubashAutoDeploy` | 可选布尔，**win 主机专用**。开启后，保存条目时（以及该主机每次**新连接建立**时）若尚无 `bashProvisioned` 记录，插件会在**后台**自动部署一次 Niubash 载荷到默认目标 `<用户目录>\.dsh\runtimes\plugins\dsh-ssh-workspace\niubash\`（`placement: 'user'`；条目已记录目标时以记录为准、不再重复部署）——HTTP 响应与挂载流程**都不等待**它；它和手动初始化走同一个引擎任务入口与同一把按主机的守卫，因此任务在「初始化 Niubash」弹窗和面板主机卡片上都可见（`/status` 的 `niubashJobs`）、也能用 `POST /niubash/cancel` 取消，结果另经诊断日志与引擎 presence 缓存可见。**一次连接至多一次**：失败记诊断、不重试风暴，下次新连接可再补一次，或由用户在弹窗手动初始化。缺省 = 关闭（不落盘 `false`）；编辑器以复选框呈现（新建主机默认勾选、已有主机回显存储值、已初始化置灰），勾掉即删除该字段。详见下节「Niubash 三级加载路径与初始化」 |
 | `createdAt` / `updatedAt` | 时间戳 |
 
 `agentForward` / `compress` / `aliasTag` / `os` / `bashPath` /
@@ -154,18 +154,41 @@ Windows 类型主机上的 Niubash（插件自备的 POSIX Bash 运行时）有*
 - **旧部署根兼容**：老版本部署在 `~/.dsh-ssh-workspace/bash/<版本>` 的既有
   条目继续可用（记录路径仍被信任）；新初始化一律走新路径约定。
 
-初始化走两条既有风格的路由（不做轮询，状态以打开弹窗时的一次查询 +
-初始化完成后的一次结果为准）：
+初始化走三条路由（部署是**服务端后台任务**，不跟着请求活）：
 
-- `GET /api/dsh-ssh-workspace/niubash/status?alias=X` —— 弹窗打开时的一次
-  查询：已有记录直接回答（不发探测）；无记录则按三级默认位置探测一次
-  （存在 + 实测），顺带返回本进程信任的载荷 pin（包内暂存 manifest 派生或
-  内置 fallback）与可用的项目放置候选；
-- `POST /api/dsh-ssh-workspace/niubash/init` —— 发起部署：`{ alias,
-  placement?: 'project'|'user'|'custom', projectPath?, customRoot?, force? }`，
-  placement 可缺省，缺省（或空白）即 `'user'`（用户目录，与弹窗默认一致），
-  非法值照旧 400；复用 `provisionWinBash` 部署器（目标根由放置路径决定）；
-  浏览器取消 fetch 会 abort 整个部署（同一 AbortSignal 一路传进引擎）。
+- `GET /api/dsh-ssh-workspace/niubash/status?alias=X` —— 弹窗的状态查询：已有
+  记录直接回答（不发探测）；无记录则按三级默认位置探测一次（存在 + 实测）；
+  另带本进程信任的载荷 pin（包内暂存 manifest 派生或内置 fallback）、可用的
+  项目放置候选，以及**任务快照** `job`（无则 `null`）。该主机有任务在跑且
+  尚无记录时**跳过探测**（`probe.ran: false, probe.skipped: 'job'`）——别和部署
+  抢同一棵树，也别让打开弹窗卡在一次必然输给部署的 `--version` 上；
+- `POST /api/dsh-ssh-workspace/niubash/init` —— **发起**部署并立刻返回
+  `{ok: true, started: true, job}`：`{ alias, placement?, projectPath?,
+  customRoot?, force? }`，placement 可缺省，缺省（或空白）即 `'user'`（用户目录，
+  与弹窗默认一致），非法值照旧 400。复用 `provisionWinBash` 部署器（目标根由
+  放置路径决定），但它在**引擎的后台任务**里跑：请求的 close **不再**中止它，
+  关弹窗 / 刷新页面 / 重新打开都不影响任务。同一 alias 已有运行中任务时答
+  `{ok: true, started: false, alreadyRunning: true, job}`（幂等，不重复部署、
+  不报错）；
+- `POST /api/dsh-ssh-workspace/niubash/cancel` —— **唯一的取消入口**：body
+  `{alias}`，取消当前任务（AbortController 一路传进引擎，下载 / 上传 / 远端校验
+  全部响应），答 `{ok: true, cancelled: boolean, job}`；没有运行中任务时
+  `cancelled: false` 并带回现状（已 settle 的任务快照，或 `null`）。
+
+任务快照（`job`，两个只读出口：`/niubash/status` 的 `job` 与 `/status` 的
+`niubashJobs` 列表；`niubash/init` 与 `niubash/cancel` 的答复同样带它）只含可
+序列化字段：`alias`、`source`（`manual` / `auto`）、
+`running`、`startedAt`、`finishedAt`、`placement`、`installRoot`、`ok`、
+`cancelled`、`error`、`result`（部署器 outcome：`files` / `bytes` / `path` /
+`verify` / `reused` / `placement` / `version` 等）。**内部控制器与 promise 永不
+外泄**：控制器不可序列化，已 settle 的 promise 对读的人也没有意义。已 settle
+的任务**留在注册表里**——「上次那次到底做了什么」正是重新打开弹窗要看的东西，
+下一次启动替换它。
+
+后台任务失败写一条 `engine.diagnostics.record(KINDS.degraded, …)`（与自动部署
+失败同一口径，主机照旧可用、只是继续按 cmd 派发），`error` 可读；成功时保持
+既有的记录写入（`bashProvisioned`）与 presence 缓存链路。**取消不算失败**：
+`ok: false, cancelled: true`、`error` 为空、不写 degraded 诊断，主机状态原封不动。
 
 初始化成功的记录（路径 / 版本 / 时间 / 来源）写入 `bashProvisioned`，同时
 作为「Niubash 已初始化」事实进入系统提示词注入的门控判定（见
@@ -181,8 +204,9 @@ Windows 类型主机上的 Niubash（插件自备的 POSIX Bash 运行时）有*
 **编辑器里不放路径输入**，要换放置路径（项目 / 用户 / 自定义）走「初始化
 Niubash」弹窗——目标只有一个地方可改，不出现两个会互相矛盾的面板。
 
-触发有**两处**，都走引擎同一个入口、共享同一把 in-flight 守卫（同主机至多一个
-部署在跑），并且**绝不阻塞**请求或连接：
+触发有**两处**，都走引擎同一个任务入口（`startNiubashJob`）、共享**同一把
+按 alias 的任务守卫**（同主机至多一个部署在跑——自动部署与手动初始化也不能
+并发部署两棵树），并且**绝不阻塞**请求或连接：
 
 - **保存时**：`hosts/save` 写入条目后，若 `os === 'win'` 且勾选且尚无部署记录，
   后台发起一次部署（默认目标为用户目录）；HTTP 响应照常返回，不等它；
@@ -190,10 +214,15 @@ Niubash」弹窗——目标只有一个地方可改，不出现两个会互相�
   主机不可达的补偿重试。每次连接至多一次，失败记入诊断日志（`degraded`），不
   做重试风暴；状态由「初始化 Niubash」弹窗的状态查询展示，用户可手动重试。
 
-放置目标的解析顺序：条目已记录目标优先（有记录就不再触发——记录指向的部署已经
-存在，自动部署绝不在它旁边再部署第二棵树）；否则用户目录默认。部署成功后与
-手动初始化走完全相同的链路：写入 `bashProvisioned` 记录、更新引擎 presence
-缓存、下一个模型步即注入「Niubash 已初始化」段。
+自动部署启动的任务与手动初始化**是同一类任务**：它在 `/status` 的
+`niubashJobs` 里可见、在弹窗里可见（`source` 字段区分 `auto` / `manual`）、
+也可以用 `POST /niubash/cancel` 取消。仍缺 `bashProvisioned` 记录时，一次保存
+或一条新连接都能再发起一次；已有记录则一律不触发（记录指向的部署已经存在，
+自动部署绝不在它旁边再部署第二棵树）。
+
+放置目标的解析顺序：条目已记录目标优先（有记录就不再触发）；否则用户目录默认。
+部署成功后与手动初始化走完全相同的链路：写入 `bashProvisioned` 记录、更新引擎
+presence 缓存、下一个模型步即注入「Niubash 已初始化」段。
 
 ## 不支持的连接方式
 

@@ -256,6 +256,131 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
     'one tunnel-free disconnect would otherwise announce "0 port forwards"')
 }
 
+console.log('\n[dialogs scroll their BODY, never their footer]')
+// Selecting the Windows OS in the host editor adds two fields plus their hints,
+// and the content simply overflowed the 80vh box: it painted past the bottom
+// edge and covered the footer. The fix is structural — title, scrolling body,
+// fixed footer — and it only holds if all three parts agree, so each one is
+// pinned here (a max-height without a scrolling child is the same bug again).
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  const ruleOf = (selector) => {
+    const match = client.match(new RegExp(`\\${selector}\\s*\\{[^}]*\\}`))
+    return match === null ? '' : match[0]
+  }
+  const dialogRule = ruleOf('.sshwsp-dialog')
+  const bodyRule = ruleOf('.sshwsp-dialog-body')
+  const footerRule = ruleOf('.sshwsp-dialog-footer')
+  check('the dialog clips its own overflow (content may not paint past the rounded box)',
+    /overflow:\s*hidden/.test(dialogRule), dialogRule)
+  check('the body is the scrolling part', /overflow-y:\s*auto/.test(bodyRule), bodyRule)
+  check('...and may actually shrink: min-height:0 beats a flex item\'s content-sized minimum',
+    /min-height:\s*0/.test(bodyRule),
+    'without min-height the body refuses to shrink below its content, so the DIALOG scrolls and takes the footer with it')
+  check('the footer never shrinks away', /flex:\s*0 0 auto/.test(footerRule), footerRule)
+
+  // Structure, not just CSS: the two dialogs whose content grows with the form
+  // must wrap it in a body element and keep the footer OUTSIDE it.
+  const componentOf = (name) => {
+    const start = client.indexOf(`function ${name} (`)
+    if (start < 0) throw new Error(`client.js does not define ${name}()`)
+    const next = client.indexOf('\n    function ', start + 1)
+    return client.slice(start, next < 0 ? client.length : next)
+  }
+  for (const name of ['HostEditor', 'NiubashDialog']) {
+    const body = componentOf(name)
+    const bodyAt = body.indexOf("className: 'sshwsp-dialog-body'")
+    const formAt = body.indexOf("className: 'sshwsp-form'")
+    const footerAt = body.indexOf("className: 'sshwsp-dialog-footer'")
+    check(`${name} wraps the form in a scrolling body`,
+      bodyAt > 0 && formAt > bodyAt && /children:\s+jsxs\('div', \{ className: 'sshwsp-form'/.test(body),
+      JSON.stringify({ body: bodyAt, form: formAt }))
+    check(`${name} keeps the footer outside that body (so it stays visible)`,
+      footerAt > bodyAt && footerAt > formAt, JSON.stringify({ body: bodyAt, footer: footerAt }))
+  }
+  check('the Windows-only rows really are conditional (the reason the form can grow)',
+    /osKind === 'win' && field\(t\('editor\.bashPath'\)/.test(client)
+    && /osKind === 'win' && checkbox\(/.test(client))
+}
+
+console.log('\n[the Niubash dialog follows a server-side job: closable, poll-while-running]')
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  const start = client.indexOf('function NiubashDialog (')
+  const next = client.indexOf('\n    function ', start + 1)
+  const dialog = client.slice(start, next < 0 ? client.length : next)
+
+  check('closing is unconditional (the run is NOT the dialog\'s to lose)',
+    dialog.includes('...backdropDismiss(onClose)') && !/if \(!running\) onClose\(\)/.test(dialog))
+  check('the title bar carries its own × wired to the same close',
+    dialog.includes("className: 'sshwsp-dlg-head'") && dialog.includes("'aria-label': t('dialog.close')"))
+  check('the footer keeps 关闭 AND 取消 while running',
+    /onClick: onClose, children: t\('niubash\.close'\)/.test(dialog) && /t\('niubash\.cancel'\)/.test(dialog))
+  check('cancel calls the dedicated route (never the fetch abort that used to own the run)',
+    dialog.includes('API.niubashCancel') && !/\.abort\(\)/.test(dialog) && !/AbortController\(\)/.test(dialog))
+  check('the running copy says the run continues in the background',
+    /'niubash\.runningHint': '[^']*后台初始化/.test(client))
+
+  const pollAt = dialog.indexOf('const tick = async () => {')
+  check('polling is gated on a RUNNING job (no unconditional timer)',
+    dialog.includes('if (!running) return undefined') && /React\.useEffect\(\(\) => \{\s*\n\s*if \(!running\) return undefined/.test(dialog),
+    'an always-on timer would hit the host even while the dialog only displays a state')
+  check('the interval is 1.5–2 s and single-flight (the next tick is scheduled after the answer)',
+    /const NIUBASH_POLL_MS = 1800\b/.test(client) && pollAt > 0 && /timer = setTimeout\(tick/.test(dialog),
+    'a setInterval would let a slow answer overlap the next request')
+  check('...with no setInterval in this dialog at all', !/setInterval\(/.test(dialog))
+  check('the timer is cleared on unmount / when the job settles',
+    /clearTimeout\(timer\)/.test(dialog) && /return \(\) => \{\s*\n\s*stopped = true/.test(dialog))
+  check('a settle toasts the verdict and asks the panel to refresh',
+    dialog.includes('onChanged?.()') && /onToast\?\.\(\{ kind: 'err'/.test(dialog))
+  check('the last settled job is rendered when the dialog is reopened',
+    /settled !== null && jsxs\('div'/.test(dialog) && /'niubash\.lastRun'/.test(client))
+
+  // The panel's job chip and its job-gated light poll both key off `/status`,
+  // which only learns about a run after a refresh. If `start` did not tell the
+  // panel, closing the dialog right after clicking would leave the panel blind:
+  // no chip, and no completion toast — exactly the "background" promise this
+  // feature makes. So the notification is part of the contract, not a courtesy.
+  const startAt = dialog.indexOf('const start = async () => {')
+  const cancelAt = dialog.indexOf('const cancel = async () => {')
+  const startBody = startAt >= 0 && cancelAt > startAt ? dialog.slice(startAt, cancelAt) : ''
+  {
+    const acceptedAt = startBody.indexOf('await fetchJson(API.niubashInit')
+    const notifyAt = startBody.indexOf('onChanged?.()')
+    const catchAt = startBody.indexOf('} catch (err)')
+    check('start notifies the panel the moment the run is accepted (one refresh, not only on settle)',
+      acceptedAt > 0 && notifyAt > acceptedAt && (catchAt < 0 || notifyAt < catchAt),
+      'the panel would otherwise never see a run that was started and then hidden by closing the dialog')
+  }
+  check('...and the start button stays disabled until the state query has landed',
+    /const startDisabled = status === null \|\| statusError !== null/.test(dialog))
+  check('a job that was ALREADY settled when the dialog opened does not toast (history is not news)',
+    /if \(!watchedRef\.current\) return/.test(dialog) && dialog.includes('watchedRef'))
+}
+
+console.log('\n[the panel shows background jobs without unconditional polling]')
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  const start = client.indexOf('function RemoteWorkspacePanel (')
+  const next = client.indexOf('\n    function ', start + 1)
+  const panel = client.slice(start, next < 0 ? client.length : next)
+  check('the panel reads the job list from /status',
+    panel.includes('status.niubashJobs') && panel.includes('jobByAlias'))
+  check('the light poll is gated on a running job and stops when the list is clear',
+    /const jobsRunning = \[\.\.\.jobByAlias\.values\(\)\]\.some\(job => job\.running === true\)/.test(panel)
+    && /if \(!jobsRunning\) return undefined/.test(panel))
+  check('...and it is one /status query per tick (the heavy refresh stays event-driven)',
+    /const next = await fetchJson\(API\.status\)/.test(panel))
+  check('a settle toasts once, tracked by the previous running set (not by status identity)',
+    panel.includes('runningJobsRef') && /setToast\(\{ kind: 'err'/.test(panel))
+  check('...but stays quiet for the host whose dialog is open (the dialog already said it)',
+    /finished\.filter\(job => !\(niubashHost !== null && niubashHost\.alias === job\.alias\)\)/.test(panel))
+  check('the host card shows a background chip while a job is airborne',
+    /niubashRunning && jsx\('span', \{/.test(client) && client.includes('data-sshwsp-niubash-job'))
+  const labels = [...client.matchAll(/'niubash\.jobRunning': '([^']*)'/g)].map(match => match[1])
+  check('the chip has both locales', labels.length === 2 && labels.some(text => text.includes('初始化中')), JSON.stringify(labels))
+}
+
 console.log('\n[the bundles parse]')
 // Every other check in this file reads the bundle as TEXT, so a file that does
 // not even parse still passes them all: the string it greps for is present in a

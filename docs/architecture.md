@@ -484,7 +484,7 @@ release → 校验 → 暂存 `runtime/niubash/` + `manifest.json` → 运行时
   `priority: -100` 遮蔽原生 `directoryFlow` 双入口）与远端目录对话框；
 - 工作区标记是 **DOM 装饰**：不删改 React 节点，隐藏原生文件夹图标、
   插入自有 `svg[data-sshwsp-mark]`，MutationObserver 自愈重扫；
-- 与宿主通信走 38 条路由（前缀 `/api/dsh-ssh-workspace/`）：
+- 与宿主通信走 39 条路由（前缀 `/api/dsh-ssh-workspace/`）：
   `hosts`、`hosts/save`、`hosts/default-path`、`hosts/delete`、`hosts/forget-key`、
   `hosts/disconnect`、`test`、`probe`、`ls`、`status`、`mount`、`unmount`、`enable`、
   `forward`、`unforward`、`forward/save`、`forward/toggle`、`forward/delete`、
@@ -493,8 +493,10 @@ release → 校验 → 暂存 `runtime/niubash/` + `manifest.json` → 运行时
   `/preview` 四个子路由，见 [agent-prompts.md](./agent-prompts.md)）、
   `skill`（自动注入技能 `local-exec` 的只读展示，未注册时返回明确的
   `registered: false` 状态）、
-  `niubash/status`（初始化弹窗的一次状态查询：记录直答或三级放置探测一次）、
-  `niubash/init`（发起 Niubash 部署，放置路径决定目标根，浏览器 abort 即中止）、
+  `niubash/status`（初始化弹窗的状态查询：记录直答、三级放置探测一次，另带
+  后台任务快照 `job`；有任务在跑且无记录时跳过探测）、
+  `niubash/init`（**发起** Niubash 后台任务并立刻返回快照，放置路径决定目标根；
+  请求结束不再中止它）、`niubash/cancel`（唯一的取消：中止运行中的任务）、
   `injected`（自动注入内容全文 + 各 win 主机 Niubash 命中状态，供展示页），以及
   `floating/list`、`floating/save`、`floating/update`、`floating/delete`、
   `floating/reorder`（见 [floating-workspaces.md](./floating-workspaces.md)）。

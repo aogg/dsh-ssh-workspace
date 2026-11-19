@@ -257,13 +257,21 @@ function guardOf (componentName) {
 }
 
 {
-  // 024b2d0: the Niubash init dialog refuses to be dismissed mid-deployment —
-  // an accidental click must not abandon a 33 MB upload the user asked for.
+  // The Niubash init dialog is the ONE dialog that must stay dismissible while
+  // its work runs — because the work is NOT its own. Initialization is a
+  // detached server-side job: closing the window abandons nothing, and the old
+  // "busy means unclosable" guard was the only way to keep the run alive back
+  // when the request owned it. A guard here would now trap the user in a dialog
+  // for a 33 MB upload they no longer need to watch.
   const dialog = guardOf('NiubashDialog')
-  check('NiubashDialog refuses to be dismissed while an init is running',
-    /const dismissBackdrop = \(\) => \{ if \(!running\) onClose\(\) \}/.test(dialog))
-  check('NiubashDialog spreads that guarded callback',
-    dialog.includes('...backdropDismiss(dismissBackdrop)'))
+  check('NiubashDialog closes on an outside click even mid-deployment (close never cancels)',
+    dialog.includes('...backdropDismiss(onClose)'))
+  check('...and its old running-guard is gone (busy is not a reason to trap the user)',
+    !/const dismissBackdrop = \(\) => \{ if \(!running\)/.test(dialog))
+  check('...its footer close button is never disabled by the run',
+    !/onClick: onClose, disabled: running/.test(dialog) && /onClick: onClose, children: t\('niubash\.close'\)/.test(dialog))
+  check('...and cancelling goes through the cancel route, not through the fetch abort',
+    dialog.includes('API.niubashCancel') && !/AbortController\(\)/.test(dialog))
 }
 
 console.log('\n[the dialog body still stops propagation-free dismissal]')
