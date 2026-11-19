@@ -413,6 +413,12 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
     /\.sshwsp-mount-path-wrap \{[^}]*font-family:[^}]*font-size:\s*12px[^}]*overflow-wrap:\s*anywhere[^}]*word-break:\s*break-all/u.test(client))
   check('the Niubash record rows use the wrapping value + a full-text title',
     /className: 'sshwsp-mount-path-wrap', title: String\(value\)/u.test(client))
+  check('only the 远端路径 row offers a copy button (the rest are readable, not chrome)',
+    /const recordRow = \(label, value, copyable = false\)/u.test(client)
+    && /recordRow\(t\('niubash\.recordRoot'\), record\.root, true\)/u.test(client)
+    && /recordRow\(t\('niubash\.recordRoot'\), probed\.root, true\)/u.test(client)
+    && (client.match(/recordRow\(.*?, true\)/gu) ?? []).length === 2,
+    'a copy button on every record row turns the block into a wall of buttons')
   check('the mounted-workspace rows carry the full path as a title',
     (client.match(/className: 'sshwsp-mount-path', title: wsPath/gu) ?? []).length === 2,
     'mounted and detached rows must both be inspectable without widening the panel')
@@ -457,6 +463,13 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
     && /\{s\}/u.test(zhOf('niubash.runningElapsed')))
   check('...and the full background hint literal survives',
     zhOf('niubash.runningHint').includes('后台初始化中') && dialog.includes("t('niubash.runningHint')"))
+  // R3: at 3px the gradient bar was invisible in a static frame. 4px + solid
+  // fill on a bordered track is the minimum that reads as "something moves".
+  check('the progress bar is visible: 4px, solid info fill, bordered track',
+    /\.sshwsp-progress \{ height:\s*4px;[^}]*background:\s*var\(--dsw-alias-border-l2/u.test(client)
+    && /\.sshwsp-progress-bar \{[^}]*background:\s*var\(--dsw-alias-button-info-fill/u.test(client)
+    && !/\.sshwsp-progress-bar \{[^}]*linear-gradient/u.test(client),
+    'a gradient flash at 3px does not read as progress in a screenshot')
   check('cancel is secondary while running; only the explicit click aborts',
     /title: t\('niubash\.cancelHint'\)/u.test(dialog) && zhOf('niubash.cancelHint').includes('关闭窗口不会中止'))
 }
@@ -477,11 +490,21 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
     'screen readers cannot name a dialog that never points at its heading')
   check('the footer wraps instead of clipping buttons on a narrow dialog',
     /\.sshwsp-dialog-footer \{[^}]*flex-wrap:\s*wrap[^}]*row-gap:\s*8px/u.test(client))
+  check('the scrolling dialog body uses the host scrollbar variables, not a painted bar',
+    /\.sshwsp-dialog-body \{[^}]*scrollbar-gutter:\s*stable[^}]*--dsh-scrollbar-thumb:\s*var\(--dsw-alias-scrollbar-bg-l2\)[^}]*--dsh-scrollbar-thumb-hover:\s*var\(--dsw-alias-scrollbar-hover-l2\)/u.test(client)
+    && !/\.sshwsp-[^\s{]*::-webkit-scrollbar/u.test(client),
+    'a hand-drawn scrollbar drifts from the host palette and vanishes on dark themes')
   check('focus handling is limited to the three dialogs that asked for it',
     (client.match(/useDialogFocus\(dialogRef\)/gu) ?? []).length === 3,
     'a blanket focus policy would fight native selects / the OS file picker')
   check('...and it focuses the CONTAINER (tabIndex -1), not an input',
     /ref: dialogRef,\s*\n\s*tabIndex: -1/u.test(client) && /typeof node\.focus === 'function'/u.test(client))
+  // R3: the container is a keyboard STARTING POINT, not a control. Its focus
+  // ring drew a 2px outline around the whole panel (looked "selected"); the
+  // visible indicator belongs to the actual controls.
+  check('the dialog container focus paints no ring over the whole panel',
+    /\.sshwsp-dialog:focus, \.sshwsp-dialog:focus-visible \{ outline:\s*none; \}/u.test(client),
+    'a focus ring on the container reads as a persistent selected state')
   const chromeStart = client.indexOf('function DialogHead (')
   const chromeEnd = client.indexOf('function HostCard (', chromeStart)
   const chrome = chromeStart >= 0 && chromeEnd > chromeStart ? client.slice(chromeStart, chromeEnd) : ''
@@ -496,6 +519,9 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
   const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
   check('.sshwsp-form-group draws a separator only between groups',
     /\.sshwsp-form-group \+ \.sshwsp-form-group \{[^}]*border-top/u.test(client))
+  check('...with a readable 12px/700 primary-colour title and a stronger separator',
+    /\.sshwsp-form-group-title \{[^}]*font-size:\s*12px[^}]*font-weight:\s*700[^}]*letter-spacing:\s*0[^}]*--dsw-alias-label-primary/u.test(client)
+    && /\.sshwsp-form-group \+ \.sshwsp-form-group \{[^}]*--dsw-alias-border-l2[^}]*padding-top:\s*16px/u.test(client))
   for (const key of ['editor.group.conn', 'editor.group.auth', 'editor.group.os', 'editor.group.behavior', 'editor.group.advanced']) {
     check(`${key} exists in both locales`,
       (client.match(new RegExp(`'${key.replaceAll('.', '\\.')}': '[^']+'`, 'gu')) ?? []).length === 2)
@@ -503,6 +529,14 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
   check('the port field is a class, not an inline flex-basis (so ≤560px can unpin it)',
     client.includes("className: 'sshwsp-field sshwsp-field-port'") && !client.includes("style: { flex: '0 0 110px' }")
     && /\.sshwsp-field-port \{[^}]*flex:\s*0 0 110px/u.test(client))
+  // R3: the default-directory input and its 选择… button share one baseline
+  // INSIDE the field (the old flex-end pushed the button below the hint).
+  check('the default-path input and its pick button share one baseline',
+    /\.sshwsp-field-row \{ display:\s*flex; gap:\s*8px; align-items:\s*center; \}/u.test(client)
+    && /\.sshwsp-field-row \.sshwsp-input \{ flex:\s*1; min-width:\s*0; \}/u.test(client)
+    && client.includes("className: 'sshwsp-field-row'")
+    && !client.includes("style: { flex: '0 0 auto', alignSelf: 'flex-end' }"),
+    'the companion button must not float to the hint bottom')
   check('a ≤560px layout turns form rows into one column and shrinks the dialog',
     /@media \(max-width: 560px\)[\s\S]{0,500}?\.sshwsp-form-row \{ flex-direction: column; \}/u.test(client)
     && /@media \(max-width: 560px\)[\s\S]{0,300}?\.sshwsp-dialog, \.sshwsp-dialog-narrow \{ width: calc\(100vw - 24px\)/u.test(client))
