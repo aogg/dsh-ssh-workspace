@@ -115,6 +115,61 @@ for (const key of [
 }
 
 // ---------------------------------------------------------------------------
+// Dynamic / template key families. These are NOT rendered from a constant:
+// the panel builds them at render time (`t(`connections.${state}`)`,
+// `t(`hosts.auth.${kind}`)`, …). A missing member therefore cannot be caught
+// by code review of the call site — it renders the raw key in the UI, which is
+// exactly what the e2e run captured ("connections.broken",
+// "hosts.auth.password", "hosts.source.store"). Pin the COMPLETE families, in
+// both locales, then prove the translate fallback also covers them.
+console.log('\n[dynamic key families]')
+
+const dynamicFamilies = {
+  connections: ['connected', 'broken', 'inFlight'],
+  'hosts.auth': ['key', 'password', 'agent'],
+  'hosts.source': ['store', 'sshConfig'],
+  'editor.osKind': ['linux', 'mac', 'win', 'auto'],
+  'niubash.placement': ['project', 'user', 'custom', 'legacy'],
+}
+const dynamicKeys = []
+for (const [family, members] of Object.entries(dynamicFamilies)) {
+  for (const member of members) {
+    const key = `${family}.${member}`
+    dynamicKeys.push(key)
+    check(`${key} (dynamic family) exists in zh`, Object.hasOwn(zh, key) && zh[key] !== key)
+    check(`${key} (dynamic family) exists in en`, Object.hasOwn(en, key) && en[key] !== key)
+  }
+}
+check('the three card vocabularies are covered (connections / hosts.auth / hosts.source)',
+  dynamicKeys.filter(key => key.startsWith('connections.')).length >= 2
+  && ['hosts.auth.key', 'hosts.auth.password', 'hosts.auth.agent'].every(key => Object.hasOwn(zh, key))
+  && ['hosts.source.store', 'hosts.source.sshConfig'].every(key => Object.hasOwn(zh, key)))
+check('...and the editor OS / niubash placement families too',
+  ['editor.osKind.linux', 'editor.osKind.mac', 'editor.osKind.win', 'editor.osKind.auto']
+    .every(key => Object.hasOwn(zh, key) && Object.hasOwn(en, key))
+  && ['niubash.placement.project', 'niubash.placement.user', 'niubash.placement.custom', 'niubash.placement.legacy']
+    .every(key => Object.hasOwn(zh, key) && Object.hasOwn(en, key)))
+
+// The key chip says「密钥就绪」now: "就绪" beside "密码" read as if the
+// password were a key that was found (e2e B-04).
+check('hosts.keyReady names the KEY, not a bare ready state', zh['hosts.keyReady'].includes('密钥'), zh['hosts.keyReady'])
+
+// The panel calls these through `t(...)`; the call sites themselves must use
+// the dynamic spelling (a literal English label would bypass the dictionary).
+for (const [needle, label] of [
+  ['t(`connections.${conn.state}`)', 'connection state'],
+  ['t(`hosts.auth.${host.auth}`)', 'auth kind'],
+  ['t(`hosts.source.${host.source === \'store\' ? \'store\' : \'sshConfig\'}`)', 'host source'],
+  ['t(`editor.osKind.${host.os}`)', 'OS label'],
+  ['t(`niubash.placement.${value ?? \'legacy\'}`)', 'niubash placement'],
+]) {
+  check(`the ${label} is resolved through its dynamic key family`, source.includes(needle), needle)
+}
+// The key chip is a KEY-auth fact; the server also answers keyReady for
+// password/agent hosts, so rendering it unconditionally produced「密码 · 就绪」.
+check('the key chip is gated on key authentication', /host\.auth === 'key' && jsx\('span', \{[^}]*className: host\.keyReady/u.test(source))
+
+// ---------------------------------------------------------------------------
 console.log('\n[registration lifecycle]')
 
 // Registration must run inside ctx.effect so its disposer fires on teardown.
@@ -185,6 +240,12 @@ check(
 // No zh value may render as a key: guard the whole table, not just two keys.
 const leaking = zhKeys.filter((k) => makeTranslate(echoBound, zh)(k) === k)
 check('no key renders raw through the fallback path', leaking.length === 0, leaking.join(', '))
+
+// The dynamic families are the ones a stale bound dictionary would break
+// first (they are built from data, so nobody reads their spelling in a diff):
+// the zh fallback must answer every member with real text.
+const dynamicLeaking = dynamicKeys.filter((k) => makeTranslate(echoBound, zh)(k) === k)
+check('the zh fallback covers every dynamic-family key', dynamicLeaking.length === 0, dynamicLeaking.join(', '))
 
 // ---------------------------------------------------------------------------
 console.log(`\n${passes.length} passed, ${failures.length} failed\n`)

@@ -171,9 +171,12 @@ Windows 类型主机上的 Niubash（插件自备的 POSIX Bash 运行时）有*
   `{ok: true, started: false, alreadyRunning: true, job}`（幂等，不重复部署、
   不报错）；
 - `POST /api/dsh-ssh-workspace/niubash/cancel` —— **唯一的取消入口**：body
-  `{alias}`，取消当前任务（AbortController 一路传进引擎，下载 / 上传 / 远端校验
-  全部响应），答 `{ok: true, cancelled: boolean, job}`；没有运行中任务时
-  `cancelled: false` 并带回现状（已 settle 的任务快照，或 `null`）。
+  `{alias}`，取消当前任务（先同步把任务落定为 `running:false / cancelled:true /
+  finishedAt` 再发 abort，AbortController 一路传进引擎，下载 / 上传 / 远端校验
+  全部响应），答 `{ok: true, cancelled: boolean, job}`——**答复里的 `job.running`
+  一定是 `false`**，调用方不需要再轮询等它停；没有运行中任务时
+  `cancelled: false` 并带回现状（已 settle 的任务快照，或 `null`）。取消后同一
+  主机可立刻重新发起。
 
 任务快照（`job`，两个只读出口：`/niubash/status` 的 `job` 与 `/status` 的
 `niubashJobs` 列表；`niubash/init` 与 `niubash/cancel` 的答复同样带它）只含可

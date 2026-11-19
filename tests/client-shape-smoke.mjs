@@ -312,8 +312,10 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
 
   check('closing is unconditional (the run is NOT the dialog\'s to lose)',
     dialog.includes('...backdropDismiss(onClose)') && !/if \(!running\) onClose\(\)/.test(dialog))
-  check('the title bar carries its own × wired to the same close',
-    dialog.includes("className: 'sshwsp-dlg-head'") && dialog.includes("'aria-label': t('dialog.close')"))
+  check('the title bar is the shared DialogHead, wired to the same close',
+    /jsx\(DialogHead, \{[\s\S]{0,400}?onClose/u.test(dialog)
+    && /\(?:closeLabel|closeHint\): t\('dialog\.close'\)|closeLabel: t\('dialog\.close'\)/u.test(dialog),
+    'the dialog grew its own title bar again instead of using dialog chrome')
   check('the footer keeps 关闭 AND 取消 while running',
     /onClick: onClose, children: t\('niubash\.close'\)/.test(dialog) && /t\('niubash\.cancel'\)/.test(dialog))
   check('cancel calls the dedicated route (never the fetch abort that used to own the run)',
@@ -379,6 +381,167 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
     /niubashRunning && jsx\('span', \{/.test(client) && client.includes('data-sshwsp-niubash-job'))
   const labels = [...client.matchAll(/'niubash\.jobRunning': '([^']*)'/g)].map(match => match[1])
   check('the chip has both locales', labels.length === 2 && labels.some(text => text.includes('初始化中')), JSON.stringify(labels))
+}
+
+console.log('\n[checkbox hints wrap; the panel one-liners do not]')
+// The e2e run failed exactly here (twice, at 1440 and 1280): the auto-deploy
+// hint's scrollWidth was 863px inside a 407px box — the base `.sshwsp-check`
+// is nowrap for the panel's one-line checkboxes, and the dialog label inherited
+// it. The fix is scoped, so both behaviours must be pinned.
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  check('the dialog checkbox text may wrap', /\.sshwsp-check-text \{[^}]*white-space:\s*normal/u.test(client),
+    'a nowrap inherited from .sshwsp-check clips every long dialog hint')
+  check('...and the hint under it wraps anywhere with a readable line height',
+    /\.sshwsp-check \.sshwsp-field-hint \{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere[^}]*line-height:\s*1\.55/u.test(client))
+  check('...while the base checkbox row keeps nowrap (panel checkboxes stay one line)',
+    /\.sshwsp-check \{[^}]*white-space:\s*nowrap/u.test(client))
+  check('a checkbox row aligns to its first line and nudges only the box',
+    /\.sshwsp-check\.sshwsp-field \{[^}]*align-items:\s*flex-start/u.test(client)
+    && /\.sshwsp-check\.sshwsp-field > input\[type="checkbox"\] \{[^}]*margin-top:\s*3px/u.test(client))
+  check('the auto-deploy hint still spells the default target (docs requirement)',
+    client.includes('<用户目录>') && client.includes('放置路径可在') && client.includes('dsh-ssh-workspace'),
+    'shortening the hint would satisfy the pixel test and lose the documentation')
+}
+
+console.log('\n[key/value rows make long paths readable]')
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  check('.sshwsp-kvrow is declared (label line + value line)',
+    /\.sshwsp-kvrow \{[^}]*display:\s*flex[^}]*flex-direction:\s*column/u.test(client))
+  check('.sshwsp-mount-path-wrap wraps anywhere in monospace 12px',
+    /\.sshwsp-mount-path-wrap \{[^}]*font-family:[^}]*font-size:\s*12px[^}]*overflow-wrap:\s*anywhere[^}]*word-break:\s*break-all/u.test(client))
+  check('the Niubash record rows use the wrapping value + a full-text title',
+    /className: 'sshwsp-mount-path-wrap', title: String\(value\)/u.test(client))
+  check('the mounted-workspace rows carry the full path as a title',
+    (client.match(/className: 'sshwsp-mount-path', title: wsPath/gu) ?? []).length === 2,
+    'mounted and detached rows must both be inspectable without widening the panel')
+  check('the forward row carries the full mapping as a title',
+    /className: 'sshwsp-mount-path',\s*\n\s*\/\/ The row ellipsizes[\s\S]{0,220}?title: `\$\{forward\.localHost\}/u.test(client))
+  check('...without disturbing the shared .sshwsp-mount layout',
+    /\.sshwsp-mount \{[^}]*display:\s*flex/u.test(client))
+}
+
+console.log('\n[Niubash dialog: current state vs last run, source, reuse]')
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  const start = client.indexOf('function NiubashDialog (')
+  const next = client.indexOf('\n    function ', start + 1)
+  const dialog = client.slice(start, next < 0 ? client.length : next)
+  const zhOf = (key) => {
+    const match = client.match(new RegExp(`'${key.replaceAll('.', '\\.')}': '([^']*)'`))
+    return match === null ? '' : match[1]
+  }
+  // The e2e contract literals must not move.
+  check('the last-run labels keep their exact wording',
+    zhOf('niubash.lastRun').includes('上次初始化结果')
+    && zhOf('niubash.recordRoot').includes('远端路径')
+    && zhOf('niubash.recordVersion').includes('版本')
+    && zhOf('niubash.recordAt').includes('初始化时间')
+    && zhOf('niubash.recordPlacement').includes('放置方式'))
+  check('the state block names itself 当前状态 (state ≠ last run)',
+    /t\('niubash\.sectionState'\)/u.test(dialog) && zhOf('niubash.sectionState').includes('当前状态'))
+  check('the last run names its SOURCE and time',
+    /t\('niubash\.lastRunSource'/u.test(dialog) && /\{source\}/u.test(zhOf('niubash.lastRunSource'))
+    && /\{at\}/u.test(zhOf('niubash.lastRunSource'))
+    && zhOf('niubash.sourceAuto').includes('自动部署') && zhOf('niubash.sourceManual').includes('手动'))
+  check('the reused-without-record contradiction is explained',
+    /recordMissing && jsx\('div'/u.test(dialog) && zhOf('niubash.recordMissing').includes('没有写入初始化记录'))
+  check('a REUSED run hides the upload counts (0 files/bytes reads as "nothing happened")',
+    /settled\.result\?\.reused !== true && recordRow\(t\('niubash\.resultFiles'\)/u.test(dialog)
+    && /settled\.result\?\.reused !== true && recordRow\(t\('niubash\.resultBytes'\)/u.test(dialog))
+  check('a running job shows a spinner, an indeterminate bar and elapsed seconds',
+    dialog.includes("className: 'sshwsp-spinner'")
+    && dialog.includes("className: 'sshwsp-progress'")
+    && /t\('niubash\.runningElapsed', \{ s: elapsedSeconds \}\)/u.test(dialog)
+    && /\{s\}/u.test(zhOf('niubash.runningElapsed')))
+  check('...and the full background hint literal survives',
+    zhOf('niubash.runningHint').includes('后台初始化中') && dialog.includes("t('niubash.runningHint')"))
+  check('cancel is secondary while running; only the explicit click aborts',
+    /title: t\('niubash\.cancelHint'\)/u.test(dialog) && zhOf('niubash.cancelHint').includes('关闭窗口不会中止'))
+}
+
+console.log('\n[dialog chrome: one title bar, aria wiring, conservative focus]')
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  check('every dialog uses the shared DialogHead', (client.match(/jsx\(DialogHead, \{/gu) ?? []).length === 9,
+    `found ${(client.match(/jsx\(DialogHead, \{/gu) ?? []).length} call(s)`)
+  check('DialogHead renders .sshwsp-dlg-head h2 with a stable id and the × control',
+    /function DialogHead \(\{ title, id, onClose, closeLabel, closeHint \}\)/u.test(client)
+    && /jsx\('h2', \{ id, children: title \}\)/u.test(client)
+    && /className: 'sshwsp-icon-btn'/u.test(client))
+  check('every backdrop is a labelled modal dialog',
+    (client.match(/role: 'dialog'/gu) ?? []).length === 9
+    && (client.match(/'aria-modal': 'true'/gu) ?? []).length === 9
+    && (client.match(/'aria-labelledby': headingId/gu) ?? []).length === 9,
+    'screen readers cannot name a dialog that never points at its heading')
+  check('the footer wraps instead of clipping buttons on a narrow dialog',
+    /\.sshwsp-dialog-footer \{[^}]*flex-wrap:\s*wrap[^}]*row-gap:\s*8px/u.test(client))
+  check('focus handling is limited to the three dialogs that asked for it',
+    (client.match(/useDialogFocus\(dialogRef\)/gu) ?? []).length === 3,
+    'a blanket focus policy would fight native selects / the OS file picker')
+  check('...and it focuses the CONTAINER (tabIndex -1), not an input',
+    /ref: dialogRef,\s*\n\s*tabIndex: -1/u.test(client) && /typeof node\.focus === 'function'/u.test(client))
+  const chromeStart = client.indexOf('function DialogHead (')
+  const chromeEnd = client.indexOf('function HostCard (', chromeStart)
+  const chrome = chromeStart >= 0 && chromeEnd > chromeStart ? client.slice(chromeStart, chromeEnd) : ''
+  check('no focus trap and no Escape handler were added (deliberate scope)',
+    !/focusTrap|trapFocus/u.test(client) && chrome !== '' && !/onKeyDown|Escape/u.test(chrome)
+    && !/useDialogFocus[\s\S]{0,600}?onKeyDown/u.test(client),
+    'the conservative a11y boundary is documented; a half-working trap is worse than none')
+}
+
+console.log('\n[the host editor groups its fields]')
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  check('.sshwsp-form-group draws a separator only between groups',
+    /\.sshwsp-form-group \+ \.sshwsp-form-group \{[^}]*border-top/u.test(client))
+  for (const key of ['editor.group.conn', 'editor.group.auth', 'editor.group.os', 'editor.group.behavior', 'editor.group.advanced']) {
+    check(`${key} exists in both locales`,
+      (client.match(new RegExp(`'${key.replaceAll('.', '\\.')}': '[^']+'`, 'gu')) ?? []).length === 2)
+  }
+  check('the port field is a class, not an inline flex-basis (so ≤560px can unpin it)',
+    client.includes("className: 'sshwsp-field sshwsp-field-port'") && !client.includes("style: { flex: '0 0 110px' }")
+    && /\.sshwsp-field-port \{[^}]*flex:\s*0 0 110px/u.test(client))
+  check('a ≤560px layout turns form rows into one column and shrinks the dialog',
+    /@media \(max-width: 560px\)[\s\S]{0,500}?\.sshwsp-form-row \{ flex-direction: column; \}/u.test(client)
+    && /@media \(max-width: 560px\)[\s\S]{0,300}?\.sshwsp-dialog, \.sshwsp-dialog-narrow \{ width: calc\(100vw - 24px\)/u.test(client))
+}
+
+console.log('\n[the host card is two-row, with destructive actions grouped away]')
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  check('the card stacks info above actions',
+    /\.sshwsp-host \{[^}]*flex-direction:\s*column[^}]*align-items:\s*stretch/u.test(client))
+  check('actions start at the left and wrap',
+    /\.sshwsp-host-actions \{[^}]*flex-wrap:\s*wrap[^}]*justify-content:\s*flex-start/u.test(client))
+  check('delete / forget-key live in their own danger group',
+    client.includes("className: 'sshwsp-host-danger'")
+    && /\.sshwsp-host-danger \{[^}]*margin-left:\s*auto/u.test(client)
+    && /@media \(max-width: 640px\) \{ \.sshwsp-host-danger \{ margin-left: 0; \} \}/u.test(client))
+  check('forget-key is styled destructive too',
+    /className: 'sshwsp-btn sshwsp-btn-danger',\s*\n\s*onClick: \(\) => setConfirming\('forget'\)/u.test(client))
+  check('the test button is no longer the card primary', /key: 'test',\s*\n\s*className: 'sshwsp-btn',/u.test(client))
+  check('the danger group stays inside .sshwsp-host-actions (e2e targets its buttons)',
+    /className: 'sshwsp-host-actions', children: actions/u.test(client))
+  check('the running chip sits in the alias row',
+    /className: 'sshwsp-host-alias'[\s\S]{0,1400}?data-sshwsp-niubash-job/u.test(client))
+}
+
+console.log('\n[empty states are prose, not centered placeholders]')
+if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
+  const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
+  check('.sshwsp-hint is declared for explanatory prose',
+    /\.sshwsp-hint \{[^}]*font-size:\s*12px[^}]*line-height:\s*1\.55/u.test(client))
+  check('.sshwsp-empty is left-aligned with room for a sentence',
+    /\.sshwsp-empty \{[^}]*text-align:\s*left[^}]*padding:\s*10px 2px 12px[^}]*font-size:\s*12px/u.test(client))
+  check('the panel prose actually uses .sshwsp-hint',
+    (client.match(/className: 'sshwsp-hint'/gu) ?? []).length >= 5)
+  check('the empty-forward line points at the next action',
+    client.includes('还没有端口转发') && client.includes('保存并转发'))
+  check('the detached section still always renders (literal and semantics unchanged)',
+    client.includes("t('detached.title')") && client.includes("(status.disabled ?? []).length === 0")
+    && client.includes("t('detached.none')"))
 }
 
 console.log('\n[the bundles parse]')

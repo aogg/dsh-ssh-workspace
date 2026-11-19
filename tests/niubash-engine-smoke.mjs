@@ -42,7 +42,7 @@
  */
 
 import { createRequire } from 'node:module'
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -106,7 +106,7 @@ writeFileSync(path.join(sandbox, 'node_modules', 'ssh2', 'index.cjs'), ssh2Stub)
 const winBash = await import(pathToFileURL(path.join(sandbox, 'lib', 'win-bash.js')).href)
 const { niubashCandidates, buildNiubashProbeScript, niubashPlacementOf, niubashCandidateOfHit, resolveWinBash } = winBash
 const { BASH_PAYLOAD_PIN, BASH_STORE_RELATIVE, NIUBASH_RUNTIME_RELATIVE, resolvePayloadPin } = await import(pathToFileURL(path.join(sandbox, 'lib', 'bash-payload.js')).href)
-const { SshWorkspaceEngine, windowsRemotePath } = await import(pathToFileURL(path.join(sandbox, 'lib', 'engine.js')).href)
+const { SshWorkspaceEngine, windowsRemotePath, NIUBASH_JOB_TIMEOUT_MS, NIUBASH_JOB_TIMEOUT_MESSAGE } = await import(pathToFileURL(path.join(sandbox, 'lib', 'engine.js')).href)
 const { KINDS } = await import(pathToFileURL(path.join(sandbox, 'lib', 'diagnostics.js')).href)
 const { HostConfigStore } = await import(pathToFileURL(path.join(sandbox, 'lib', 'store.js')).href)
 const { HostStore } = await import(pathToFileURL(path.join(sandbox, 'lib', 'hosts.js')).href)
@@ -617,6 +617,14 @@ function jobHarness (label) {
     check('cancel reports the running job and aborts it',
       verdict.cancelled === true && verdict.job.cancelled === true
       && held.signals.length === 1 && held.signals[0].aborted === true, JSON.stringify(verdict))
+    // A1: the reply itself must already be SETTLED. The e2e run returned
+    // {cancelled:true, job:{running:true, finishedAt:null}} — the job only
+    // reacted if the provisioner noticed the abort, and a parked SFTP write
+    // never did. The snapshot must say "stopped" the moment the call returns.
+    check('cancel settles the snapshot SYNCHRONOUSLY (running:false, finishedAt set, error null)',
+      verdict.job.running === false && typeof verdict.job.finishedAt === 'number'
+      && verdict.job.cancelled === true && verdict.job.ok === false && verdict.job.error === null,
+      JSON.stringify(verdict.job))
     await until(() => engine.niubashJobOf('cwin')?.running !== true)
     const settled = engine.niubashJobOf('cwin')
     check('a cancelled job settles as cancelled with no error message',
@@ -633,6 +641,110 @@ function jobHarness (label) {
     engine.dispose()
     rmSync(home, { recursive: true, force: true })
   }
+}
+
+{
+  // A LATE provisioner settle must not overwrite a verdict the user already
+  // saw. The double's loginDialect deliberately IGNORES the abort signal —
+  // exactly the shape of the e2e failure, where the provisioner sat in an SFTP
+  // callback long after POST /niubash/cancel had answered.
+  const { store, home } = hermeticStore('job-late')
+  const engine = new SshWorkspaceEngine({ store })
+  try {
+    store.entryStore.create({ alias: 'late', host: 'h.example', user: 'u', auth: { kind: 'agent' }, os: 'win' })
+    let release
+    engine.loginDialect = () => new Promise(resolve => { release = resolve })
+    const started = engine.startNiubashJob('late', { placement: 'user', source: 'manual', timeoutMs: 60_000 })
+    check('the harness starts a run that will ignore the abort', started.started === true)
+    const verdict = engine.cancelNiubashJob('late')
+    const settledAt = verdict.job.finishedAt
+    check('cancel settles even though the provisioner has not reacted yet',
+      verdict.job.running === false && typeof settledAt === 'number' && verdict.job.cancelled === true,
+      JSON.stringify(verdict.job))
+    release('posix')
+    // Let the provisioner's promise chain run to completion.
+    await new Promise(resolve => setTimeout(resolve, 25))
+    const after = engine.niubashJobOf('late')
+    check('a late provisioner settle cannot resurrect or rewrite the cancelled verdict',
+      after.running === false && after.cancelled === true && after.ok === false
+      && after.error === null && after.finishedAt === settledAt, JSON.stringify(after))
+    check('a cancellation records NO degraded diagnostic (still a decision, not a fault)',
+      !engine.diagnostics.list().some(entry => entry.kind === KINDS.degraded && entry.message.includes('niubash')),
+      JSON.stringify(engine.diagnostics.list().map(entry => entry.message)))
+    // A1: the guard is released synchronously, so the next start is legal even
+    // while the old promise is still unwinding.
+    const restarted = engine.startNiubashJob('late', { placement: 'user', source: 'manual', timeoutMs: 60_000 })
+    check('the same alias can start a new run immediately after a cancel',
+      restarted.started === true && restarted.alreadyRunning === false
+      && restarted.job.running === true && restarted.job.startedAt !== verdict.job.startedAt,
+      JSON.stringify(restarted.job))
+    engine.cancelNiubashJob('late')
+  } finally {
+    engine.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+{
+  // A2: the total-time watchdog. A 15-minute wait is not a test, so the job
+  // takes the ceiling as an option; the production constant is pinned
+  // separately below.
+  const { engine, store, home, held } = jobHarness('job-timeout')
+  try {
+    store.entryStore.create({ alias: 'twin', host: 'h.example', user: 'u', auth: { kind: 'agent' }, os: 'win' })
+    check('the production ceiling is 15 minutes', NIUBASH_JOB_TIMEOUT_MS === 15 * 60_000, String(NIUBASH_JOB_TIMEOUT_MS))
+    const started = engine.startNiubashJob('twin', { placement: 'user', source: 'manual', timeoutMs: 20 })
+    check('a job with a tiny injected ceiling starts normally', started.job.running === true)
+    await until(() => engine.niubashJobOf('twin')?.running !== true)
+    const timedOut = engine.niubashJobOf('twin')
+    check('the watchdog settles the job as a failure with the documented timeout message',
+      timedOut.running === false && timedOut.ok === false && timedOut.cancelled === false
+      && timedOut.error === NIUBASH_JOB_TIMEOUT_MESSAGE && typeof timedOut.finishedAt === 'number',
+      JSON.stringify(timedOut))
+    check('the watchdog aborts the provisioner too (no orphaned upload)',
+      held.signals[0]?.aborted === true, JSON.stringify(held.signals.map(signal => signal.aborted)))
+    check('a timeout is recorded under KINDS.degraded (the channel a user can read)',
+      engine.diagnostics.list().some(entry => entry.kind === KINDS.degraded && entry.message.includes('初始化超时')),
+      JSON.stringify(engine.diagnostics.list().map(entry => entry.message)))
+    const restarted = engine.startNiubashJob('twin', { placement: 'user', source: 'manual', timeoutMs: 60_000 })
+    check('a timed-out alias can be restarted immediately', restarted.started === true && restarted.job.running === true,
+      JSON.stringify(restarted.job))
+    engine.cancelNiubashJob('twin')
+  } finally {
+    engine.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+{
+  // A3/A4/A5 source contracts. These are not testable through the offline
+  // routes harness (they are about WHAT IS AWAITED on a real, possibly dying
+  // SFTP link), so the exact shapes the fix depends on are pinned here.
+  const payloadSource = readFileSync(path.join(pluginRoot, 'lib', 'bash-payload.js'), 'utf8')
+  check('the previous tree is removed in the background, never awaited before the result',
+    payloadSource.includes('removeRemoteTreeInBackground(engine, alias, previous') &&
+      !/await engine\.withSftp\(alias, \(sftp\) => sftpRmTree\(sftp, previous\)\)/u.test(payloadSource))
+  check('a failed publish sweeps its own stage sibling in the background',
+    /if \(!published\) removeRemoteTreeInBackground\(engine, alias, stageSiblingSftp/u.test(payloadSource))
+  check('the next publish sweeps stale .stage-* siblings (bounded, fire-and-forget)',
+    payloadSource.includes('sweepStaleStageTrees(engine, alias, parentSftp, stageSiblingSftp)')
+      && payloadSource.includes('STAGE_SWEEP_LIMIT'), 'stale stage residue has no cleaner')
+  check('the stale sweep only touches this module\'s .stage-* prefix',
+    /STAGE_DIR_PREFIX = '\.stage-'/u.test(payloadSource) && /name\.startsWith\(STAGE_DIR_PREFIX\)/u.test(payloadSource))
+  // The sweep is fire-and-forget BESIDE the publish, so it must never mistake
+  // the run's own sibling (or another live sibling) for residue.
+  check('the sweep excludes this run\'s own stage sibling by name',
+    /full === currentStageSftp/u.test(payloadSource) && /sweepStaleStageTrees\(engine, alias, parentSftp, stageSiblingSftp\)/u.test(payloadSource))
+  check('...and only sweeps siblings old enough to be abandoned',
+    /STAGE_SWEEP_MIN_AGE_MS = 10 \* 60_000/u.test(payloadSource)
+      && /now - mtime \* 1000 < STAGE_SWEEP_MIN_AGE_MS/u.test(payloadSource)
+      && /Number\.isFinite\(mtime\)/u.test(payloadSource),
+    'a fresh sibling of a concurrent publish would be deleted mid-upload')
+  check('both branches write the host record through the ONE record helper (reuse adopts too)',
+    (payloadSource.match(/recordProvisionedBash\(engine, alias, \{/gu) ?? []).length === 2
+      && /recordProvisionedBash\(engine, alias, \{[\s\S]{0,240}?reused: true/u.test(payloadSource)
+      && /recordProvisionedBash\(engine, alias, \{[\s\S]{0,240}?reused: false/u.test(payloadSource),
+    'a branch that skips the record is how "uninitialized + working tree" happens')
 }
 
 {

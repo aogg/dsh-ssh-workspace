@@ -120,7 +120,7 @@ profile 安装（`pnpm install`）会让第 1 步命中 profile 内的解析链�
 ## 冒烟测试与 CI
 
 `tests/` 下是一组按依赖分层的冒烟套件；`npm test`（即 `node tests/run.mjs`）依次以子进程运行
-全部套件（也可 `node tests/run.mjs live acceptance` 只跑指定套件）。共 46 个套件，
+全部套件（也可 `node tests/run.mjs live acceptance` 只跑指定套件）。共 54 个套件，
 断言数按套件打印的 `PASS` 行数计（下表数字为裸检出实测；`DSH_CORE_ROOT` /
 `DSH_WS_TEST_ALIAS` 未设置时 6 个套件整体 SKIP——`projection-real`、`lifecycle`、
 `boot`、`tool-schemas`、`live`、`acceptance`；`boot` 本身仍在运行并贡献断言，
@@ -133,32 +133,35 @@ profile 安装（`pnpm install`）会让第 1 步命中 profile 内的解析链�
 | `peers-smoke` | 无 | 15 | 依赖声明本身：宿主包必须是 `peerDependencies`（不能是普通依赖），且每个都标 `peerDependenciesMeta.<name>.optional`——否则 npm 7+ 会把它们装成一份私有宿主副本，正是「服务实例分裂」的来源；meta 表不得出现非 peer 项；`ssh2` 必须留在 `dependencies`；真实解析路径可用且按名记忆化，缺失时错误信息点名 specifier 并列出搜过的根。**失败文案按角色分流**：缺宿主 peer 与缺本包自己的依赖是两种不同的修复，前者归宿主、后者归装本包的包管理器，因此 `requirePeer` 收 `kind` 参数，且 `engine.js` 加载 `ssh2` 时必须传 `'dependency'`——否则用户会被引去查 `peerDependencies`，那里没有错也没有修法。peer 声明也是宿主读取的数据：`app-boot` 的 `unmetRequirements` 在缺 `engines.dsh` 时用它做版本门禁，`routeLinked` 用 `readPeerNames` 决定 linked 安装路由到宿主哪一份依赖 |
 | `peer-mode-smoke` | 无 | 24 | 检测器本身。它是所有 peer 套件的信任根，答错时没有别的套件会发现，所以用四态合成树单独驱动：生成根必须整棵报 `stub` 且每个包都带 `__dshStub`（漏标的 stub 会被当成 REAL，比没有 stub 更糟）；真包与替身并存必须报 `mixed` 而非 `real`（旧检测器只看 `dsh-fs`，随后套件在没看过的那个 stub 上崩）；**解析到但加载抛错必须是 `broken` 并保留解析路径与错误**（旧代码把它报成「没装」，把人引向一次改变不了任何东西的安装）；`absent` 真的缺席；只查套件声明的包（缺无关 peer 不得连带跳过）；端到端两种结局——装坏的树让套件 **FAIL(1)** 且打印真实原因、stub 树 SKIP(0)，两者都不得执行到断言；未设置 `DSH_CORE_ROOT` 报 `absent` |
 | `diagnostics-smoke` | 无 | 36 | 面向用户的诊断环形缓冲：条目字段与毫秒时间戳、无别名时不写空字段、**容量上限丢最旧留最新**（含"恰好等于容量"的边界）、`list()` 交出副本因而调用方改不动历史、`list(n)` 取最新 n 条、`clear()`、记录永不抛（循环引用 / Symbol / 非法 kind / 坏容量都不得让被观测的操作失败）、kind 词表封闭且覆盖连接 / 断连 / 重连 / 降级 / 转发。还钉住上游补丁结论必须一路送到状态面（引擎字段 + 事件 + 两个 status 出口 + `index.js` 的接线），因为"算出来了但没人接手"正是这轮修掉的缺陷形态。最后三条钉住"为什么要这个模块"：引擎必须往这里记连接事件，且不得改用 `logger.debug`——本宿主没有 console exporter、`debug` 级别低于所有 exporter 默认级别，写进去等于没写 |
-| `client-shape-smoke` | 无 | 87 | package.json 的 `dsh.client` / `exports` / `files`、bundle 装载约定、`node --check` 解析、停用工作区的会话收集行为、悬停提示文案、**对话框滚动契约**（dialog 裁切、body 可滚且 `min-height:0`、footer 不压缩、HostEditor / NiubashDialog 的标题 + body + footer 结构）与 **Niubash 后台任务接线**（关闭不取消、只有 running 才轮询且单请求、settle 到 toast + 刷新、面板轻量轮询的门禁与主机卡片 chip） |
+| `client-shape-smoke` | 无 | 133 | package.json 的 `dsh.client` / `exports` / `files`、bundle 装载约定、`node --check` 解析、停用工作区的会话收集行为、悬停提示文案、**对话框滚动契约**（dialog 裁切、body 可滚且 `min-height:0`、footer 不压缩、HostEditor / NiubashDialog 的标题 + body + footer 结构）与 **Niubash 后台任务接线**（关闭不取消、只有 running 才轮询且单请求、settle 到 toast + 刷新、面板轻量轮询的门禁与主机卡片 chip） |
 | `backdrop-dismiss-smoke` | 无 | 38 | 对话框遮罩的关闭判据：按下与松开都必须落在遮罩（拖选文字松开在遮罩不得关闭）、主键-only（副键 / 中键只弹菜单）、触屏 `pointerup` 报 `button: -1` 仍可关闭、按下出窗松手不留残留标志、各对话框的忙碌门禁（**Niubash 弹窗例外：运行中也必须可关，关闭不取消**）、源码接线不得退回 `onClick` |
 | `projection-relax-smoke` | 无 | 66 | `UPSTREAM-1` 上游补丁的逻辑层：放宽后 `ssh://` 通过而空串 / 相对路径仍被拒、`null` 照旧、其它投影单元不动、`register` 包装覆盖两种加载顺序、幂等、卸载只摘包装不动 schema、**退役探测三种结局**（`upstreamFixed` 不打补丁 / 生产顺序就地放宽 / 未注册时挂包装）与 `DSH_SSH_WORKSPACE_DISABLE_UPSTREAM_WORKAROUNDS` 的跳过语义 |
 | `tree-transfer-smoke` | 无 | 40 | 目录树上传、原子发布、递归与失败路径 |
 | `insert-once-smoke` | 无 | 18 | 拖入文件的 chip 只插入一次（HMR 重复插入的回归） |
-| `locale-register-smoke` | 无 | 21 | 中英词典注册、重复注册不污染、`translate` 回落 |
+| `locale-register-smoke` | 无 | 83 | 中英词典注册、重复注册不污染、`translate` 回落 |
 | `detach-smoke` | 无 | 73 | 停用清单读写与脏数据退化、路径包含判定、`ctx.fs` 十个方法逐个断言被拒、重新启用两条路径、shell / terminal 拒绝且不拨号、工作区外照常可用、跨分区写入隔离、启用不得经过围栏探测、**沙箱模式围栏（`read-only` 拒写且不拨号）、三个围栏错误码的可分性、`/tmp` 对写围栏可达而对停用 / 探针仍按原始挂载根** |
-| `probe-smoke` | 无 | 15 | 内建桥三条身份探针无活连接时不拨号、挂载根外必须 `ENOENT`、有连接时取真实属性、broken 记录不算连接（直接数 `withSftp` / `acquire` 次数） |
+| `probe-smoke` | 无 | 21 | 内建桥三条身份探针无活连接时不拨号、挂载根外必须 `ENOENT`、有连接时取真实属性、broken 记录不算连接（直接数 `withSftp` / `acquire` 次数） |
 | `phase6-smoke` | 无（有真框架时更全） | 36 | 失败与规模路径的回归：断连 close 不误判完成、rename 回退不误删目标、`listDir` 无 N+1 stat、`StreamTail` join 缓存 |
 | `store-lock-smoke` | 无 | 15 | 主机存储的跨进程写锁：互斥与降级、死锁接管、并发 `mutateHosts` 不丢条目、`save()` 的替换语义 |
 | `transfer-smoke` | 无 | 38 | 单文件传输的流式拷贝、原子替换、失败清理、`ssh_workspace_transfer` 的模式门禁（上传被拒 / 下载放行 / 无策略服务 / 策略解析失败 / **读不懂的模式也拒**）、**上传的范围判定**（会话工作区内放行 / 工作区外拒绝 / `danger-full-access` 放行）与**上传的可达性围栏**（挂载根外拒绝且不落一字节 / 父目录 symlink 逃逸拒绝 / 服务内放行 / `/tmp` 放行 / 工具把 `router.roots` 真正传下去） |
 | `mode-gate-smoke` | 无 | 115 | 远端写入的沙箱模式门禁：`sessionPolicyOf` 的三个解析结果与「解析失败 ≠ 用户选了 read-only」的文案可分性、六条命令 / 终端路径的放行与拒绝、**拒绝时未触达主机**（直接数 `exec` / `acquire` / `openChannel`）、持久 shell 的 `close` 例外、终端开 PTY 与逐次写入两道门禁、控制字节例外、`workspace-write` 收窄到会话工作区（会话内 / 兄弟根 / 跨主机根 / `..` 拼写 / 本地 root 不参与比较）、**主机 `/tmp` 在范围内的同一主机上放行、换主机不跟**、**读不懂的模式在写入与命令两面都拒**、路由层真的读这份判定、公告与实际一致 |
 | `skill-local-exec-smoke` | 无 | 53 | 自动注入技能 `local-exec`：payload 六字段契约（name / description / `source: 'runtime'` / whenToUse 点名本机目标 / 正文覆盖路由规则与写法、通道辨析、围栏、端口转发、易错点 / `invocation` 恰为 `{ modelInvocable: true, userInvocable: false }`）、注册成功落 sink 且 info 留痕、disposer 注销并复位 sink、**skills 服务缺失 / register 抛错只 warn 不炸加载**、无 disposer 返回值与抛错 disposer 的降级、以及 index / routes / client / run.mjs 的接线源码审计 |
 | `shell-smoke` | 无 | 18 | 远端持久会话：`cd` / 变量 / 后台任务跨调用保留、关闭与超时 |
-| `terminal-smoke` | 无 | 23 | 终端接管：`ssh://` cwd 的 PTY 开在远端、围栏拒绝、还原 |
-| `transport-smoke` | 无 | 17 | 传输路由与流式通道（第二条 SFTP 通道、退化路径） |
+| `terminal-smoke` | 无 | 26 | 终端接管：`ssh://` cwd 的 PTY 开在远端、围栏拒绝、还原 |
+| `transport-smoke` | 无 | 40 | 传输路由与流式通道（第二条 SFTP 通道、退化路径） |
 | `forward-smoke` | 无 | 34 | 隧道本身：建立 / 拆除、`closeForAlias` 按主机拆除且**只拆该主机**、`holds` 引用计数、关闭转发不得断开主机 |
 | `forward-persist-smoke` | 无 | 102 | 已存映射：意图 / 事实分离、端口预检三态、占用端口不落盘、自动开启幂等、连接断开留痕、**主动断开主机与端口行「断开」逐字段一致**（`live` / `enabled` / `error` 三元组） |
 | `capabilities-smoke` | 无 | 19 | 主机能力探测（rg / git / inotifywait）与提示渲染 |
 | `floating-store-smoke` | 无（路由段需 peer 树） | 59 | 浮动远端的存储与路由：段归一化（坏条目只丢自己、`hosts` 不受影响）、自动命名与同父去重、改名/排序/删除、五条路由的 join 状态（mounted / registered / hostMissing / parentMissing）、幂等 save、`deregister` 走与「卸载」同一条 teardown |
-| `floating-menu-smoke` | 无 | 37 | ⋯ 菜单注入：只认官方 aria 模板、未分组桶跳过、**只追加在已有项之后**、marker 防重、注入后视口夹取、二级菜单按配置出条（含状态徽标）、空态与刷新重绘、Esc/外点收起、aria 失配时菜单原样、disposer 摘监听与卡片 |
+| `floating-menu-smoke` | 无 | 72 | ⋯ 菜单注入：只认官方 aria 模板、未分组桶跳过、**只追加在已有项之后**、marker 防重、注入后视口夹取、二级菜单按配置出条（含状态徽标）、空态与刷新重绘、Esc/外点收起、aria 失配时菜单原样、disposer 摘监听与卡片 |
 | `floating-display-smoke` | 无 | 50 | 浮动显示的两个纯判定（非浮动 = 隐藏配置项；浮动 = 只留目标）+ CSS 契约：不透明 `bg-layer` 背景、`min-height: 100%` 覆盖、头部 46px 与树偏移、3px 强调色带、`translateX(-100%)` 140ms 滑入、`!important` 行隐藏规则、reduced-motion 关闭动画 |
-| `routes-smoke` | 无 | 126 | 35 条路由的请求 / 响应契约、两种卸载模式、归档、停用围栏、`sessionIds` 强制转字符串、断开必须连带拆除转发且走 `closeAlias`、下载失败必须是非 2xx |
+| `routes-smoke` | 无 | 182 | 35 条路由的请求 / 响应契约、两种卸载模式、归档、停用围栏、`sessionIds` 强制转字符串、断开必须连带拆除转发且走 `closeAlias`、下载失败必须是非 2xx |
 | `probe-route-smoke` | 无（需 peer 树） | 52 | 草稿探测通道 `POST /probe`（编辑器「测试连接」与新建模式选目录）：回环 / POST / JSON 三道围栏、草稿形状校验九连拒、**探测不落盘**（草稿密文不进 dsh-ssh.json、不留主机条目、同名已存主机的池化连接不动）、`action: 'ls'` 与 `GET /ls` 同形（登录目录起步 / 路径回显 / 相对路径拒绝）、**留空密文从存储回填**（密码与口令、显式值优先、未知别名留白交引擎拒绝）、**结构化密钥拒绝穿透三条路由**（`/probe` 400、`/test` ok:false、`/ls` 400 都带 `code` + 双指纹）、forget-key 清记录、**验证器 pin / 不 pin 语义**（草稿不写记录、真实连接 TOFU、草稿撞变更密钥被拒且不动记录、草稿呈报已钉密钥放行） |
+| `niubash-payload-smoke` | 无 | 51 | Niubash 载荷解析与部署器：离线解析、摘要校验、tar 形状、回执、reuse/fresh 分区 |
+| `niubash-engine-smoke` | 无 | 103 | Niubash 三级探测、presence 缓存、自动部署门槛、后台任务注册表（取消立即落定 / 15 分钟超时 / 晚到 settle 不覆盖 / reuse 采纳写记录 / stage 清扫） |
+| `niubash-routes-smoke` | 无 | 70 | `GET /niubash/status` / `POST /niubash/init` / `POST /niubash/cancel` 与 `GET /injected`：init 立即返回、重复发起幂等、cancel 答复已落定、reuse 采纳写记录、快照字段白名单 |
 | `host-key-recovery-ui-smoke` | 无 | 51 | 客户端半边的就地恢复：`fetchJson` 转发结构化字段（错误体 `code`/`mismatch` 不丢）、`mismatchOf` 是唯一的「是不是密钥拒绝」判据、恢复卡**确认门禁**（先展示双指纹与中间人警示，arming 不得直跳 onConfirm）、三个对话框 + 主机卡片 + 编辑器五处接线（拒绝路由到卡片、普通失败保留重试、确认后 forget 且重试刚才的操作、忘记失败必须浮出）、`fetchRemoteListing` / `forgetHostKeyFor` 两个共享助手、15 个新文案中英成对 |
-| `secrets-smoke` | 无 | 26 | 凭据存储与加密、迁移、`~/.ssh/config` 明文兼容、密钥文件按需创建 |
+| `secrets-smoke` | 无 | 27 | 凭据存储与加密、迁移、`~/.ssh/config` 明文兼容、密钥文件按需创建 |
 | `lifecycle-smoke` | `DSH_CORE_ROOT` | SKIP | 真实 Cordis 下 5 种服务装配顺序的接管 / 路由 / 工具注册（期望 35 路由 / 10 工具） |
 | `boot-smoke` | `DSH_CORE_ROOT`（远端段另需 `DSH_WS_TEST_ALIAS`） | SKIP | 生产顺序引导、`ctx.fs` 接管与还原、工具端到端、挂载 → 停用 → 读被拒 → 启用往返 |
 | `tool-schemas-smoke` | `DSH_CORE_ROOT` | SKIP | 工具 schema 过真实 `assertSupportedJsonSchema` + render 冒烟（160 项） |
@@ -177,7 +180,7 @@ profile 安装（`pnpm install`）会让第 1 步命中 profile 内的解析链�
 跳过（跳过的套件无法失败，正是这样一次跳过让一个调用了未导入函数的 upload 处理器
 绿着发了出去）。只有需要**真实框架**的四个套件（`lifecycle` / `boot` / `tool-schemas` /
 `projection-real`）与需要真实主机的两个（`live` / `acceptance`）仍 SKIP 并给出原因。
-这正是 CI 的形态，38/38 报告成功（44 套件 − 6 个 SKIP）。
+这正是 CI 的形态，54/54 报告成功（54 套件 − 6 个 SKIP）。并发相关的 `store-lock` 有既有的偶发失败（本轮一次全量运行中命中 `concurrent mutateHosts` 少 1 条），单跑复验连续三次全绿；它不是本轮改动引入的。
 
 这些套件靠 `tests/support/peer-mode.mjs` 判断手上这棵树能不能证明它们要证明的事。
 它对每个包给出四态，其中两态的差别很关键：

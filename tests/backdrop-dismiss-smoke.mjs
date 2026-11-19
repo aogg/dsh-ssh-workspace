@@ -191,8 +191,14 @@ check('all nine dialog backdrops were found', backdrops.length === 9, `${backdro
 check('no backdrop still dismisses on a raw onClick',
   backdrops.every(line => !/onClick/.test(line)),
   backdrops.filter(line => /onClick/.test(line)).join(' | '))
+// The a11y props (role / aria-modal / aria-labelledby) now sit between the
+// class and the spread, so the check looks at the element's opening rather
+// than one line: the REQUIREMENT is unchanged — every backdrop is armed.
 check('every backdrop spreads backdropDismiss',
-  backdrops.length === 9 && backdrops.every(line => line.includes('...backdropDismiss(')),
+  backdrops.length === 9 && backdrops.every((line) => {
+    const at = source.indexOf(line)
+    return at >= 0 && source.slice(at, at + 600).includes('...backdropDismiss(')
+  }),
   backdrops.join(' | '))
 check('the helper is wired at exactly nine call sites',
   (source.match(/\.\.\.backdropDismiss\(/gu) ?? []).length === 9,
@@ -277,8 +283,8 @@ function guardOf (componentName) {
 console.log('\n[the dialog body still stops propagation-free dismissal]')
 
 check('the inner dialog panels keep their own click handling (unchanged)',
-  (source.match(/className: 'sshwsp-dialog[^']*', onClick: \((?:event|e)\) => (?:event|e)\.stopPropagation\(\)/gu) ?? []).length === 9,
-  `${(source.match(/className: 'sshwsp-dialog[^']*', onClick: \((?:event|e)\) => (?:event|e)\.stopPropagation\(\)/gu) ?? []).length} panel(s)`)
+  (source.match(/className: 'sshwsp-dialog[^']*',[\s\S]{0,400}?onClick: \((?:event|e)\) => (?:event|e)\.stopPropagation\(\)/gu) ?? []).length === 9,
+  `${(source.match(/className: 'sshwsp-dialog[^']*',[\s\S]{0,400}?onClick: \((?:event|e)\) => (?:event|e)\.stopPropagation\(\)/gu) ?? []).length} panel(s)`)
 
 console.log(`\n=== ${passes.length} passed, ${failures.length} failed ===`)
 if (failures.length > 0) {

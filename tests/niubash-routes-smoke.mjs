@@ -479,6 +479,33 @@ console.log('\n[POST /niubash/init: placement is optional and defaults to user (
     && settled.result?.placement === 'user' && settled.result?.version === BASH_PAYLOAD_PIN.version
     && settled.result?.releaseTag === BASH_PAYLOAD_PIN.releaseTag, JSON.stringify(settled))
   check('the reuse path fetched nothing', fetchAttempts.length === 0, JSON.stringify(fetchAttempts))
+
+  // A5: a reuse is an ADOPTION, not a no-op. Before this the host kept
+  // answering initialized:false / record:null while a verified tree sat on
+  // disk, and the injection gate stayed closed — the e2e run reproduced it.
+  const adopted = hostStore.entry('win-bare')?.bashProvisioned
+  check('reuse WRITES bashProvisioned (adoption time = now, version/sha/placement recorded)',
+    adopted !== undefined && adopted.version === BASH_PAYLOAD_PIN.version
+    && adopted.sha256 === BASH_PAYLOAD_PIN.sha256 && adopted.placement === 'user'
+    && typeof adopted.provisionedAt === 'number' && Date.now() - adopted.provisionedAt < 60_000,
+    JSON.stringify(adopted))
+  check('reuse notes the engine presence fact the injection gate reads',
+    engine.niubashPresenceOf('win-bare')?.source === 'provisioned'
+    && engine.niubashPresenceOf('win-bare')?.version === BASH_PAYLOAD_PIN.version,
+    JSON.stringify(engine.niubashPresenceOf('win-bare')))
+  const status = routes.find(route => route.path === ROUTES.niubashStatus)
+  const adoptedState = await callJson(status, { method: 'GET', url: `${ROUTES.niubashStatus}?alias=win-bare`, headers: { host: 'localhost:4074' } })
+  check('the adopted record makes the status route answer initialized WITHOUT a probe',
+    adoptedState.body.initialized === true && adoptedState.body.record?.version === BASH_PAYLOAD_PIN.version
+    && adoptedState.body.probe?.ran === false, adoptedState.raw)
+  // Later blocks assert "no record" states for the same alias: adoption is
+  // sticky by design, so the fixture puts it back rather than weakening them.
+  entryStore.mutateHosts(entries => entries.map(entry => {
+    if (entry.alias !== 'win-bare' || entry.bashProvisioned === undefined) return entry
+    const { bashProvisioned, ...rest } = entry
+    return rest
+  }))
+  engine.niubashPresence.delete('win-bare')
 }
 
 {
@@ -552,6 +579,12 @@ console.log('\n[closing the request does NOT cancel; only the cancel route does]
   check('cancel names a running job and aborts it',
     started.body.started === true && replied.status === 200 && replied.body.ok === true
     && replied.body.cancelled === true && replied.body.job?.cancelled === true, replied.raw)
+  // A1 at the HTTP boundary: the e2e run got {cancelled:true,
+  // job:{running:true,finishedAt:null}} here, so the browser had no way to
+  // tell a stopped run from a stuck one. The reply must already be settled.
+  check('the cancel REPLY is already settled (running:false, finishedAt set, cancelled:true)',
+    replied.body.job?.running === false && typeof replied.body.job?.finishedAt === 'number'
+    && replied.body.job?.cancelled === true && replied.body.job?.error === null, replied.raw)
   check('the cancel reached the provisioner through the job\'s own signal',
     seenSignals.length === 1 && seenSignals[0].aborted === true, JSON.stringify(seenSignals.map(signal => signal.aborted)))
   const settled = await untilSettled(engine, 'win-bare')
@@ -562,6 +595,14 @@ console.log('\n[closing the request does NOT cancel; only the cancel route does]
   check('cancelling nothing is a no-op that still reports the settled snapshot',
     again.body.ok === true && again.body.cancelled === false && again.body.job?.running === false,
     again.raw)
+  // A1: the per-alias guard is released by the settle, so a fresh init runs
+  // immediately rather than joining (or refusing) the cancelled run.
+  const restarted = await callJson(init, { body: { alias: 'win-bare', placement: 'user' } })
+  check('the same alias can start a NEW run immediately after a cancel',
+    restarted.body.started === true && restarted.body.alreadyRunning !== true
+    && restarted.body.job?.running === true, restarted.raw)
+  await callJson(cancel, { body: { alias: 'win-bare' } })
+  await untilSettled(engine, 'win-bare')
 }
 
 // ---------------------------------------------------------------------------
