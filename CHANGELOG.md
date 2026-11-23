@@ -2,6 +2,17 @@
 
 本文件记录 dsh-ssh-workspace 的版本变更。0.1.16 之前的版本为未公开的本地迭代，未收录。
 
+## [0.4.1] - 2026-11-23
+
+### 改进
+
+- **「远程工作区」面板改成两个标签页**：页面顶部是「配置」与「自动注入内容」两个标签页（`role="tablist"`，每个标签是 `role="tab"` 的按钮，`data-sshwsp-tab` 为 `config` / `injected`，`aria-selected` 与 `.is-active` 跟着状态走），一次只显示一个。改造前整页配置（主机区、Agent 提示词区、端口转发区、持久远端会话区）原样收进「配置」标签页，分区方式与按钮都不变；页面头部（标题 + 「刷新」）在两个标签页之上共用（`.sshwsp-page-head`）。注入内容从「折叠区块」变成常显标签页，顶部的小标题与「查看内容 / 收起」按钮整块删除。
+- **删除面板的「已挂载的工作区」与「已停用的工作区」两个分区**：整段移除（含两个分区标题与空态），`mounted.title` / `mounted.none` / `detached.title` / `detached.none` 四条文案键（中英各一份）一并删除；`unmountConfirm` / `unmountMode` / `unmountBusy` / `enableBusy` 四个状态与 `handleUnmount` / `handleEnable` 两个函数保留，改由下面这个弹窗使用。
+- **「浏览工作区」弹窗把工作区操作收进主机卡片**：每张主机卡片在「浏览目录」右边新增「浏览工作区」（`hosts.workspaces`，悬停提示 `hosts.workspacesHint`），打开标题为「挂载的工作区 · `<别名>`」的 `HostWorkspacesDialog`——只列这台主机的工作区（`/status` 的 `mounted[]` / `disabled[]` 按 `ssh://<别名>/…` 解析别名后过滤，行首标记按该主机钉的 `os` 出形），清单走 `CappedList`（超过 5 行变滚动）。已挂载行给「提示词」（工作区级 `AgentPromptsEditor`，`scope: 'workspace'`）与「卸载」（两步确认 + 「同时删除工作区记录」，语义与此前完全一致）；已停用行只有「启用」一个按钮 + 「已停用」徽标（`opacity: .62`，不设 `pointer-events: none`）——删掉页面分区后，「启用」不能失去入口。空态写「这台主机还没有挂载的工作区」（两张清单都空才显示）；底部左侧「挂载新目录…」关掉本弹窗并打开该主机的「浏览目录」对话框，右侧「取消」。
+- **「自动注入内容」切过去才加载，且失败可重试**：首次切到该标签页才发一次 `GET /api/dsh-ssh-workspace/injected`（是否请求过记在组件内的 `injectedRequestedRef`，切回「配置」再切回来不重复请求），读取失败显示「无法读取注入内容：…」+「重试」按钮，未加载完成显示加载态；面板「刷新」在已经加载过时顺带重取（初始化完成、改主机都会改变它展示的东西），没打开过该标签页则不为它花一个请求。三块内容（工具公告全文 / local-exec 技能 / 各 win 主机的 Niubash 门控）渲染抽成独立组件 `InjectedContent`。
+- **样式**：新增 `.sshwsp-page-head` / `.sshwsp-tabs` / `.sshwsp-tab` / `.sshwsp-tab.is-active` 四条规则（标签条带下边框、当前标签用 `--dsw-alias-button-info-fill` 画 2px 下划线、窄面板横向滚动），颜色全部走宿主主题变量。
+- **文档同步**：`docs/ui.md` 新增「面板：标签页结构」与「主机的工作区对话框」两节、改写「面板：自动注入内容」（改为标签页、切过去才加载）、把原「面板：已挂载与已停用」整节替换（保留两种卸载模式的后果表），并更新主机卡片、Agent 提示词、自动注入、主机与端口转发几节里的旧入口说法（含 `backdropDismiss` 共用方从五处变六处、标题栏统一从 9 个对话框变 10 个）；`docs/features.md`、`docs/agent-prompts.md`、`docs/unmount-modes.md`、`docs/tools.md`、`README.md` 同步。冒烟套件按新结构更新，其中 `client-shape-smoke` 里两条「已停用分区始终渲染」的旧断言随本改造一并失效、需同步改写。
+
 ## [0.3.0] - 2026-10-29
 
 ### 新增

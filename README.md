@@ -244,10 +244,11 @@ npm ci          # ssh2 是直接依赖，不随 clone 到位
 | Niubash 三级加载路径与初始化弹窗 | win 主机的 Niubash 放置路径三选一：① `<远端项目目录>\.dsh\runtimes\plugins\dsh-ssh-workspace\niubash\`（挂载了项目工作区时可选）② `<远端用户目录>\.dsh\runtimes\plugins\dsh-ssh-workspace\niubash\`（默认推荐）③ 用户选择的目录（弹窗自定义输入）；解析已有 Niubash 时条目记录的路径优先，未记录则按 ①→②→③ 探测（`manifest.json` + bash.exe 都在且实测可用才算），旧部署根 `~/.dsh-ssh-workspace/bash/<版本>` 的既有条目继续兼容（记录路径仍被信任）。win 主机卡片有「初始化 Niubash」按钮：弹窗显示当前状态（未初始化 / 初始化中… / 已初始化：远端路径+版本+时间）、三选一放置路径、初始化结果（上传文件数/字节/远端校验）。部署是**服务端后台任务**：`niubash/init` 立刻返回任务快照，关弹窗 / 刷新页面都不取消它，只有 `niubash/cancel` 会；同一主机同一时刻只有一个任务，运行中的弹窗与面板主机卡片都显示进度，任务 settle 即停轮询 |
 | Niubash 状态门控注入 | 会话工作区所在主机已初始化（或探测到三级路径之一可用）时，系统提示词公告后追加该主机的「Niubash 已初始化」段：远端目录地址、版本，与 ops 风格使用要点（本机 MSYS Bash 而非 Linux/WSL/PowerShell、workdir 接受 `D:/repo` 与 `/d/repo`、drive-less `/tmp` 不是合法 workdir、MSYS 路径拼写、空格引号、Bash 而非 PowerShell 语法、载荷自带 git/rg/awk 已入 PATH、远端不碰 Windows 自带程序）；**未初始化的主机一个字节都不加** |
 | Niubash 自动部署勾选框 | win 主机编辑器新增「自动部署 Niubash」复选框（新建主机默认勾选，存量主机缺省不勾，已初始化置灰）：保存后与该主机每次新连接建立后，若无部署记录则在后台自动部署一次到默认目标 `<用户目录>\.dsh\runtimes\plugins\dsh-ssh-workspace\niubash\`（放置路径可在「初始化 Niubash」弹窗更改，弹窗三选一默认选中用户目录）；两处触发共享 in-flight 守卫，HTTP 响应与挂载流程都不等待，失败记诊断、不重试风暴 |
-| 自动注入内容展示区 | 面板新增「自动注入内容」只读区块：`SSH_WORKSPACE_GUIDANCE` 公告全文、local-exec 技能、各 win 主机的 Niubash 注入段与「命中/未命中」状态（`GET /api/dsh-ssh-workspace/injected`），插件自动注入什么、哪个主机会多收到什么，一页看全 |
+| 自动注入内容标签页 | 「自动注入内容」是面板的**独立标签页**（不再是页面里的折叠区块）：`SSH_WORKSPACE_GUIDANCE` 公告全文、local-exec 技能、各 win 主机的 Niubash 注入段与「命中/未命中」状态（`GET /api/dsh-ssh-workspace/injected`），插件自动注入什么、哪个主机会多收到什么，一页看全；首次切到该标签页才请求，失败显示错误 + 「重试」 |
+| 主机工作区清单 | 主机卡片的「浏览工作区」按主机列出已挂载与已停用的工作区：已挂载行可「提示词」「卸载」（两步确认 + 「同时删除工作区记录」），已停用行可「启用」，底部「挂载新目录…」转交该主机的目录浏览器；面板不再单列「已挂载 / 已停用」两个分区 |
 | glob / grep 远端搜索 | 调用**远端主机上的 ripgrep（`rg`）**返回真实远端结果；远端未安装 ripgrep 时得到带安装提示的明确失败（退出码 127） |
 | 变更追踪远端化 | 「变更」（deliverables）面板用**远端 git** 做回合快照与 diff——远端 shell 改的文件也会出现在变更列表（+N/−N、点开看 diff）；远端未装 git 时自动降级关闭，其余功能不受影响 |
-| `local-exec` 技能自动注入 | 插件向**模型技能目录**自动注册 `local-exec` 技能（`userInvocable: false`，不进输入框技能菜单）：讲清「命令落点由 bash / pwsh 的 workdir 决定」——会话工作区是 `ssh://` 时显式传本地 workdir（如 `/tmp`）即在本机执行、不过 SSH，并覆盖通道辨析（exec / shell / glob-grep 桥 / 终端）、沙箱围栏与端口转发方向；面板「自动注入内容」区可只读查看全文 |
+| `local-exec` 技能自动注入 | 插件向**模型技能目录**自动注册 `local-exec` 技能（`userInvocable: false`，不进输入框技能菜单）：讲清「命令落点由 bash / pwsh 的 workdir 决定」——会话工作区是 `ssh://` 时显式传本地 workdir（如 `/tmp`）即在本机执行、不过 SSH，并覆盖通道辨析（exec / shell / glob-grep 桥 / 终端）、沙箱围栏与端口转发方向；面板「自动注入内容」标签页可只读查看全文 |
 
 ### 界面集成
 
