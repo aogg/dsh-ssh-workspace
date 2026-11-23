@@ -12,6 +12,7 @@
 - **「自动注入内容」切过去才加载，且失败可重试**：首次切到该标签页才发一次 `GET /api/dsh-ssh-workspace/injected`（是否请求过记在组件内的 `injectedRequestedRef`，切回「配置」再切回来不重复请求），读取失败显示「无法读取注入内容：…」+「重试」按钮，未加载完成显示加载态；面板「刷新」在已经加载过时顺带重取（初始化完成、改主机都会改变它展示的东西），没打开过该标签页则不为它花一个请求。三块内容（工具公告全文 / local-exec 技能 / 各 win 主机的 Niubash 门控）渲染抽成独立组件 `InjectedContent`。
 - **样式**：新增 `.sshwsp-page-head` / `.sshwsp-tabs` / `.sshwsp-tab` / `.sshwsp-tab.is-active` 四条规则（标签条带下边框、当前标签用 `--dsw-alias-button-info-fill` 画 2px 下划线、窄面板横向滚动），颜色全部走宿主主题变量。
 - **文档同步**：`docs/ui.md` 新增「面板：标签页结构」与「主机的工作区对话框」两节、改写「面板：自动注入内容」（改为标签页、切过去才加载）、把原「面板：已挂载与已停用」整节替换（保留两种卸载模式的后果表），并更新主机卡片、Agent 提示词、自动注入、主机与端口转发几节里的旧入口说法（含 `backdropDismiss` 共用方从五处变六处、标题栏统一从 9 个对话框变 10 个）；`docs/features.md`、`docs/agent-prompts.md`、`docs/unmount-modes.md`、`docs/tools.md`、`README.md` 同步。冒烟套件按新结构更新，其中 `client-shape-smoke` 里两条「已停用分区始终渲染」的旧断言随本改造一并失效、需同步改写。
+- **英文 README 同步 + 已无引用文案键清理**：`README.en.md` 跟上中文 `README.md`——「自动注入内容」那行改写为**独立标签页**（首次切到该标签页才请求，失败显示错误 + 「重试」），并新增「主机工作区清单」一行（主机卡片「浏览工作区」按主机列出已挂载 / 已停用工作区，是工作区级操作的唯一入口），`local-exec` 行末的「面板区块」改「面板标签页」；同时删除已无任何引用的 `skill.expand` / `skill.collapse`（标签页化后「查看内容 / 收起」按钮已删）与 `detached.hint`（中英各一份，共 6 行），全仓 grep 零引用。
 
 ## [0.3.0] - 2026-10-29
 
