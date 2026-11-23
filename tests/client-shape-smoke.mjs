@@ -586,8 +586,15 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
   check('the detached page section and its keys are gone (entry moved into the host workspace dialog)',
     !client.includes("t('detached.title')") && !client.includes("t('detached.none')"),
     `detached.title=${client.includes("t('detached.title')")} detached.none=${client.includes("t('detached.none')")}`)
+  // 0.4.1 review fix: the workspace dialog now serves two sources (one host /
+  // no host at all), so the empty line is the caller's `emptyText` — the dialog
+  // hard-codes neither key, and both callers must still hand over prose.
   check('the host workspace dialog answers "nothing mounted here" as prose, not a placeholder',
-    /className: 'sshwsp-empty', children: t\('workspaces\.none'\)/u.test(client))
+    /className: 'sshwsp-empty', children: emptyText/u.test(client)
+    && !client.includes("className: 'sshwsp-empty', children: t('workspaces.none')"),
+    'expected the dialog to render its emptyText prop')
+  check('both dialog sources supply a real empty text (a host / the host-less group)',
+    client.includes("emptyText: activeWorkspaceHost !== null ? t('workspaces.none') : t('orphans.none'),"))
 }
 
 console.log('\n[the bundles parse]')

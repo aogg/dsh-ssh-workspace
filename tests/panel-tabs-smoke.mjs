@@ -1,20 +1,31 @@
 /**
- * The 0.4.1 panel shape: two page tabs, and a per-host workspace dialog.
+ * The 0.4.1 panel shape: two page tabs, workspace dialogs, and the fallback
+ * group for workspaces whose host is gone.
  *
  * The panel used to render everything on one page, including the "Mounted
  * workspaces" and "Detached workspaces" sections. 0.4.1 split the page into two
  * tabs (配置 / 自动注入内容 — Config / Auto-injected content) and moved both
  * workspace lists into a dialog opened from each host card's 浏览工作区
- * (Browse workspaces) button. That move is where the risk lives:
+ * (Browse workspaces) button. Later review fixes added the third entry point
+ * (a host that was deleted or renamed leaves workspaces nobody owns) and made
+ * the dialog a shared, fully parameterised component. That move is where the
+ * risk lives:
  *
  *   1. the detached list MUST keep an entry point somewhere, or "enable" becomes
- *      unreachable once the page section is deleted;
+ *      unreachable once the page section is deleted — including for workspaces
+ *      whose host card no longer exists (`ssh://<old alias>/…`);
  *   2. the injected content must be fetched LAZILY (on the first switch to that
  *      tab), or every panel open pays for a query the user may never look at —
- *      and a failure must offer a retry, not a dead "loading…";
+ *      and a refresh failure must show a banner WITHOUT evicting content the
+ *      user is already reading;
  *   3. the old keys, state and section heads must be GONE, not merely dropped
  *      from one render branch (a leftover `detached.title` in the dictionary is
- *      how a removed surface silently comes back).
+ *      how a removed surface silently comes back);
+ *   4. the dialogs must render OUTSIDE the tab panels, or closing the dialog by
+ *      switching tabs (the config panel unmounts) would take them down with it;
+ *   5. the dialog's action props must be wired to the panel's REAL handlers —
+ *      an empty `() => {}` stub would keep every structural assertion green
+ *      while unmount / enable did nothing.
  *
  * Everything here reads lib/client.js as TEXT — no browser, no React, no SSH.
  * That is deliberate: the client is one bundle with no build step, so a source
@@ -66,13 +77,34 @@ function bodyOf (name) {
   return source.slice(start, next < 0 ? source.length : next)
 }
 
+/**
+ * Brace-matched slice of `text`, starting at the first `{` at/after `from`.
+ *
+ * Used instead of `indexOf` to a guessed end marker: the panel's JSX nests
+ * braces (every props object, every object literal), so "the next `}`" is
+ * wrong everywhere and the matching brace is the only honest boundary.
+ */
+function bracesOf (text, from) {
+  const start = text.indexOf('{', from)
+  if (start < 0) throw new Error(`no "{" at/after offset ${from}`)
+  let depth = 0
+  for (let i = start; i < text.length; i += 1) {
+    if (text[i] === '{') depth += 1
+    else if (text[i] === '}') {
+      depth -= 1
+      if (depth === 0) return text.slice(start, i + 1)
+    }
+  }
+  throw new Error(`unbalanced braces after offset ${from}`)
+}
+
 const panel = bodyOf('RemoteWorkspacePanel')
 const hostCard = bodyOf('HostCard')
 const dialog = bodyOf('HostWorkspacesDialog')
 const injected = bodyOf('InjectedContent')
 
 // ===========================================================================
-console.log('\n[i18n: the seven new keys, one per locale table]')
+console.log('\n[i18n: one zh and one en row per key]')
 // ===========================================================================
 // The dictionary is two object literals: Chinese first, English after. Anchoring
 // on the English `panel.title` line splits them without counting braces, and
@@ -92,6 +124,13 @@ const NEW_I18N_KEYS = [
   'workspaces.hint',
   'workspaces.none',
   'workspaces.mountNew',
+  // 0.4.1 review fix: the host-less fallback group and its dialog's empty state.
+  'orphans.title',
+  'orphans.open',
+  'orphans.hint',
+  'orphans.none',
+  // 0.4.1 review fix: the retry button's own busy label.
+  'injected.retrying',
 ]
 for (const key of NEW_I18N_KEYS) {
   const needle = `'${key}':`
@@ -104,6 +143,29 @@ for (const key of NEW_I18N_KEYS) {
   check(`${key} has exactly one zh and one en row (2 in the dictionary)`,
     hits.length === 2 && hits[0] < EN_TABLE_AT && hits[1] > EN_TABLE_AT,
     `${key}: ${hits.length} occurrence(s) at [${hits.join(', ')}]; enTableAt=${EN_TABLE_AT}`)
+}
+
+/** The two dictionary rows of one key, in source order (zh, then en). */
+function localeRows (key) {
+  const rows = []
+  const pattern = new RegExp(`'${key.replace(/\./gu, '\\.')}': '([^']*)'`, 'gu')
+  let match = pattern.exec(source)
+  while (match !== null) {
+    rows.push(match[1])
+    match = pattern.exec(source)
+  }
+  return rows
+}
+
+{
+  const titles = localeRows('orphans.title')
+  check('orphans.title keeps the {n} count placeholder in BOTH locales',
+    titles.length === 2 && titles.every(row => row.includes('{n}')),
+    JSON.stringify(titles))
+  const hints = localeRows('workspaces.title')
+  check('workspaces.title reads "工作区 · {alias}" / "Workspaces · {alias}" (it lists detached rows too)',
+    hints.length === 2 && hints.every(row => row.includes('{alias}')) && hints[0].startsWith('工作区 ·'),
+    JSON.stringify(hints))
 }
 
 // ===========================================================================
@@ -155,11 +217,12 @@ check('the page head (title + refresh) is shared above the tabs',
   && count(panel, "className: 'sshwsp-page-head'") === 1,
   `page-head occurrences=${count(panel, "className: 'sshwsp-page-head'")}`)
 
-// The config tab keeps the four original sections.
-const configStart = source.indexOf("tab === 'config' && jsxs('div', { className: 'sshwsp-tab-panel'")
-const configEnd = source.indexOf('// ---- /配置标签页', configStart)
+// The config tab keeps the four original sections plus the fallback group.
+const CONFIG_PANEL_MARKER = "tab === 'config' && jsxs('div', { className: 'sshwsp-tab-panel'"
+const configStart = panel.indexOf(CONFIG_PANEL_MARKER)
+const configEnd = panel.indexOf('// ---- /配置标签页', configStart)
 const configPanel = configStart >= 0 && configEnd > configStart
-  ? source.slice(configStart, configEnd)
+  ? panel.slice(configStart, configEnd)
   : ''
 check('the config tab keeps hosts / agent prompts / port forwards / shells',
   configPanel !== ''
@@ -168,6 +231,34 @@ check('the config tab keeps hosts / agent prompts / port forwards / shells',
   && configPanel.includes("t('forwards.title')")
   && configPanel.includes("t('shells.title')"),
   `configPanel.length=${configPanel.length}`)
+check('the host-less fallback group lives INSIDE the config tab',
+  configPanel.includes("t('orphans.title'") && configPanel.includes("t('orphans.hint')"),
+  `orphans.title=${count(configPanel, "t('orphans.title'")} orphans.hint=${count(configPanel, "t('orphans.hint')")}`)
+{
+  const hostsHeadAt = configPanel.indexOf("t('hosts.title')")
+  const orphanHeadAt = configPanel.indexOf("t('orphans.title'")
+  const promptsHeadAt = configPanel.indexOf("t('prompts.title')")
+  check('the fallback group sits between the host list and the Agent-prompt section',
+    hostsHeadAt >= 0 && orphanHeadAt > hostsHeadAt && promptsHeadAt > orphanHeadAt,
+    `hostsAt=${hostsHeadAt} orphansAt=${orphanHeadAt} promptsAt=${promptsHeadAt}`)
+}
+
+/** `{ start, end }` of the brace-matched block that starts after `from`. */
+function blockRange (text, from) {
+  if (from < 0) return { start: -1, end: -1, body: '' }
+  const open = text.indexOf('{', from)
+  if (open < 0) return { start: -1, end: -1, body: '' }
+  const body = bracesOf(text, from)
+  return { start: open, end: open + body.length - 1, body }
+}
+
+/**
+ * The brace-matched extent of a tab panel: every render call nested inside it
+ * falls inside this range. Used to prove the dialogs are NOT nested there.
+ */
+const configRange = blockRange(panel, configStart)
+const injectedPanelAt = panel.indexOf("tab === 'injected' && jsx('div', { className: 'sshwsp-tab-panel'")
+const injectedRange = blockRange(panel, injectedPanelAt)
 
 // ===========================================================================
 console.log('\n[the old page sections are gone]')
@@ -182,7 +273,7 @@ for (const key of ['mounted.title', 'mounted.none', 'detached.title', 'detached.
 check('the removed section heads cannot come back as an h3 on the page',
   !source.includes("jsx('h3', { children: t('mounted.title') })")
   && !source.includes("jsx('h3', { children: t('detached.title') })"))
-check('the config tab no longer lists status.mounted / status.disabled',
+check('the config tab no longer lists status.mounted / status.disabled directly',
   configPanel !== ''
   && !configPanel.includes('status.mounted')
   && !configPanel.includes('status.disabled'),
@@ -208,29 +299,108 @@ check('the button opens the host workspace dialog with the host alias',
 check('its label and hint go through t()',
   hostCard.includes("children: t('hosts.workspaces')")
   && hostCard.includes("title: t('hosts.workspacesHint')"))
-check('the panel wires it to a dedicated workspace-dialog state',
-  count(panel, 'onBrowseWorkspaces: setWorkspaceBrowserAlias,') === 1
-  && panel.includes('const [workspaceBrowserAlias, setWorkspaceBrowserAlias] = React.useState(null)'),
-  `onBrowseWorkspaces call sites=${count(panel, 'onBrowseWorkspaces: setWorkspaceBrowserAlias,')}`)
-check('the dialog is rendered only for the host whose alias is set',
-  panel.includes('workspaceBrowserAlias !== null && jsx(HostWorkspacesDialog, {'))
+
+// The panel owns three entry points into one dialog: one host's list, the
+// host-less fallback, and (from inside the dialog) the directory browser.
+{
+  const wireAt = panel.indexOf('onBrowseWorkspaces: (alias) => {')
+  const wire = wireAt >= 0 ? bracesOf(panel, wireAt + 'onBrowseWorkspaces: (alias) => '.length) : ''
+  check('the panel wires 浏览工作区 to a handler that arms the workspace-dialog state',
+    wire !== '' && wire.includes('setWorkspaceBrowserAlias(alias)'),
+    `handlerAt=${wireAt} body=${wire.replace(/\s+/gu, ' ').slice(0, 160)}`)
+  check('...after clearing the host-less dialog and any armed unmount confirm',
+    wire.includes('resetUnmountArm()')
+    && wire.includes('setOrphanDialog(false)')
+    && wire.indexOf('resetUnmountArm()') < wire.indexOf('setWorkspaceBrowserAlias(alias)'),
+    wire.replace(/\s+/gu, ' '))
+  check('the panel keeps both dialog-source states (a host alias / the fallback flag)',
+    panel.includes('const [workspaceBrowserAlias, setWorkspaceBrowserAlias] = React.useState(null)')
+    && panel.includes('const [orphanDialog, setOrphanDialog] = React.useState(false)'))
+}
 
 // ===========================================================================
-console.log('\n[HostWorkspacesDialog: mounted rows = prompts + unmount]')
+console.log('\n[the host-less fallback group: hosts get deleted, workspaces stay]')
 // ===========================================================================
-check('the dialog is a component with the documented props',
-  /\{ alias, t, os, mounted, disabled,[\s\S]{0,300}?openPrompt, mountNew, onClose \}\)/u.test(dialog),
-  'expected alias/os/mounted/disabled/…/openPrompt/mountNew/onClose in the signature')
+// A deleted or renamed host leaves `ssh://<old alias>/…` records in /status that
+// no host card owns. Without this group they lose their only unmount / enable
+// entry point, so the filter, the count and the open button are pinned here.
+check('the orphan filter is built from the live host alias set',
+  panel.includes('const hostAliasSet = new Set(hosts.map((host) => host.alias))'),
+  'expected hostAliasSet built from hosts[].alias')
+{
+  const helperAt = panel.indexOf('const isOrphanPath = (path) =>')
+  const helper = helperAt >= 0 ? bracesOf(panel, helperAt) : ''
+  check('a path is host-less only when it parses AND its alias is not a live host',
+    helper !== ''
+    && helper.includes('aliasOfWorkspacePath(path)')
+    && helper.includes('alias !== undefined')
+    && helper.includes('!hostAliasSet.has(alias)'),
+    `helper=${helper.replace(/\s+/gu, ' ')}`)
+  check('an unparseable path never lands in the fallback group',
+    helper.indexOf('alias !== undefined') < helper.indexOf('!hostAliasSet.has(alias)'),
+    `guardAt=${helper.indexOf('alias !== undefined')} hasAt=${helper.indexOf('!hostAliasSet.has(alias)')}`)
+}
+check('mounted and disabled lists both go through that filter',
+  panel.includes('const orphanMounted = (status.mounted ?? []).filter(isOrphanPath)')
+  && panel.includes('const orphanDisabled = (status.disabled ?? []).filter(isOrphanPath)'))
+check('the group renders only when something is actually orphaned',
+  configPanel.includes('orphanCount > 0 && jsxs(\'div\', { children: ['),
+  `orphanCount gate=${count(configPanel, 'orphanCount > 0 &&')}`)
+check('the count is the sum of both orphaned lists',
+  panel.includes('const orphanCount = orphanMounted.length + orphanDisabled.length'),
+  `expected orphanCount = orphanMounted.length + orphanDisabled.length`)
+check('the section head names the count through orphans.title with {n}',
+  configPanel.includes("jsx('h3', { children: t('orphans.title', { n: orphanCount }) }),"),
+  `orphans.title calls in the config tab=${count(configPanel, "t('orphans.title'")}`)
+check('the group explains itself with orphans.hint (prose, not a title attribute)',
+  configPanel.includes("jsx('div', { className: 'sshwsp-hint', children: t('orphans.hint') }),"))
+{
+  const openLabelAt = configPanel.indexOf("children: t('orphans.open')")
+  const openAt = openLabelAt < 0 ? -1 : configPanel.lastIndexOf('onClick:', openLabelAt)
+  const openHandler = openAt >= 0 && openAt < openLabelAt ? configPanel.slice(openAt, openLabelAt) : ''
+  check('the 查看 / 卸载 button opens the shared dialog in fallback mode',
+    openHandler !== ''
+    && openHandler.includes('setOrphanDialog(true)')
+    && openHandler.includes('setWorkspaceBrowserAlias(null)'),
+    `openHandler=${openHandler.replace(/\s+/gu, ' ').slice(0, 200)}`)
+  check('opening it resets the armed confirm BEFORE it opens (no carried-over danger state)',
+    openHandler !== ''
+    && openHandler.includes('resetUnmountArm()')
+    && openHandler.indexOf('resetUnmountArm()') < openHandler.indexOf('setOrphanDialog(true)'),
+    `resetAt=${openHandler.indexOf('resetUnmountArm()')} openAt=${openHandler.indexOf('setOrphanDialog(true)')}`)
+}
+
+// ===========================================================================
+console.log('\n[HostWorkspacesDialog: one component, everything sourced from the caller]')
+// ===========================================================================
+// The dialog serves two sources now (one host / no host), so its title, empty
+// text, OS mark and footer button are all props: nothing about a host may be
+// hard-coded inside it, and `mountNew: null` must remove the footer button.
+const dialogSignatureMatch = /function HostWorkspacesDialog \(\{([\s\S]{0,400}?)\}\) \{/u.exec(dialog)
+const dialogSignature = dialogSignatureMatch === null ? '' : dialogSignatureMatch[1]
+check('the dialog takes its title / empty text / optional mount button as props',
+  /\{\s*t, title, emptyText, os, mounted, disabled,/u.test(dialog)
+  && /\{[\s\S]{0,400}?openPrompt, mountNew, onClose \}\)/u.test(dialog),
+  `signature=${dialogSignature.replace(/\s+/gu, ' ').slice(0, 220)}`)
+check('the signature no longer takes an alias (the title arrives rendered)',
+  dialogSignature !== '' && !dialogSignature.includes('alias'),
+  `signature=${dialogSignature.replace(/\s+/gu, ' ').slice(0, 220)}`)
+check('the dialog renders the caller\'s title through DialogHead',
+  /jsx\(DialogHead, \{\s*\n\s*title,/u.test(dialog)
+  && !dialog.includes("t('workspaces.title'"),
+  `titleProp=${count(dialog, '\n            title,')} hardcodedTitle=${count(dialog, "t('workspaces.title'")}`)
+check('the empty state renders the caller\'s emptyText',
+  dialog.includes("className: 'sshwsp-empty', children: emptyText")
+  && !dialog.includes("t('workspaces.none')"),
+  `emptyText=${count(dialog, 'children: emptyText')} hardcodedNone=${count(dialog, "t('workspaces.none')")}`)
+check('the shared unmount prose (workspaces.hint) still lives in the dialog',
+  dialog.includes("children: t('workspaces.hint')"))
 check('it is a dismissible, labelled dialog',
   dialog.includes("className: 'sshwsp-backdrop'")
   && dialog.includes("role: 'dialog'")
   && dialog.includes("'aria-modal': 'true'")
   && dialog.includes("'aria-labelledby': headingId")
   && dialog.includes('...backdropDismiss(onClose)'))
-check('its heading names the host: workspaces.title with {alias}',
-  dialog.includes("title: t('workspaces.title', { alias })"))
-check('the unmount semantics are explained once, in prose',
-  dialog.includes("children: t('workspaces.hint')"))
 
 const mountedStart = dialog.indexOf('...mounted.map(')
 const disabledStart = dialog.indexOf('...disabled.map(')
@@ -258,9 +428,6 @@ check('the armed row can opt into deleting the workspace record',
   && mountedBranch.includes("checked: unmountMode === 'deregister'")
   && mountedBranch.includes("setUnmountMode(event.target.checked ? 'deregister' : 'detach')"),
   `removeRecord=${count(mountedBranch, "t('mounted.removeRecord')")} deregister=${count(mountedBranch, "'deregister'")}`)
-check('the two-step arm/cancel wiring resets the mode in the panel',
-  panel.includes("armUnmount: (path) => { setUnmountConfirm(path); setUnmountMode('detach') }")
-  && panel.includes('cancelUnmount: () => { setUnmountConfirm(null); setUnmountMode(\'detach\') }'))
 
 // ===========================================================================
 console.log('\n[HostWorkspacesDialog: detached rows = 启用 only]')
@@ -288,72 +455,233 @@ check('the detached row carries no prompt or unmount action',
   `prompts=${count(disabledBranch, 'prompts.')} mounted=${count(disabledBranch, 'mounted.')} unmount=${count(disabledBranch, 'unmount')}`)
 
 // ===========================================================================
-console.log('\n[HostWorkspacesDialog: empty state, footer, per-host filtering]')
+console.log('\n[HostWorkspacesDialog: empty state, conditional footer]')
 // ===========================================================================
-check('an empty host shows workspaces.none as prose (not a placeholder)',
+check('an empty list shows the caller\'s empty text as prose (not a placeholder)',
   dialog.includes('const empty = mounted.length + disabled.length === 0')
-  && dialog.includes("className: 'sshwsp-empty', children: t('workspaces.none')"),
-  `emptyGate=${count(dialog, 'mounted.length + disabled.length === 0')} noneLabel=${count(dialog, "t('workspaces.none')")}`)
+  && dialog.includes("className: 'sshwsp-empty', children: emptyText"),
+  `emptyGate=${count(dialog, 'mounted.length + disabled.length === 0')} emptyText=${count(dialog, 'children: emptyText')}`)
 check('the footer leads with 挂载新目录… on the left',
   dialog.includes("style: { marginRight: 'auto' }")
   && dialog.includes('onClick: mountNew')
   && dialog.includes("children: t('workspaces.mountNew')"))
-check('only this host\'s workspaces are listed (alias parsed off ssh:// paths)',
-  count(panel, 'aliasOfWorkspacePath(path) === workspaceBrowserAlias') === 2,
-  `filtered lists=${count(panel, 'aliasOfWorkspacePath(path) === workspaceBrowserAlias')}`)
+check('mountNew === null hides the footer\'s 挂载新目录… button entirely',
+  /mountNew !== null && jsx\('button', \{/u.test(dialog)
+  && count(dialog, 'mountNew !== null') === 1,
+  `gate=${count(dialog, 'mountNew !== null')}`)
 
-const mountWireStart = panel.indexOf('mountNew: () => {')
-const mountWire = mountWireStart >= 0
-  ? panel.slice(mountWireStart, panel.indexOf('onClose: () => setWorkspaceBrowserAlias(null)', mountWireStart))
+// ===========================================================================
+console.log('\n[the panel wires both dialog sources]')
+// ===========================================================================
+check('the dialog renders while either a host alias or the fallback flag is set',
+  panel.includes('(activeWorkspaceHost !== null || orphanDialog) && jsx(HostWorkspacesDialog, {'),
+  'expected `(activeWorkspaceHost !== null || orphanDialog) && jsx(HostWorkspacesDialog, {`')
+check('the active host is snapshotted once, so callbacks never read emptied state',
+  panel.includes('const activeWorkspaceHost = workspaceBrowserAlias'),
+  'expected `const activeWorkspaceHost = workspaceBrowserAlias`')
+check('the title / empty text / OS mark switch on the dialog source',
+  /title: activeWorkspaceHost !== null\s*\n\s*\? t\('workspaces\.title', \{ alias: activeWorkspaceHost \}\)\s*\n\s*: t\('orphans\.title', \{ n: orphanCount \}\),/u.test(panel)
+  && panel.includes("emptyText: activeWorkspaceHost !== null ? t('workspaces.none') : t('orphans.none'),")
+  && panel.includes('os: activeWorkspaceHost !== null ? hostOsByAlias.get(activeWorkspaceHost) : undefined,'),
+  `workspaces.title call sites=${count(panel, "t('workspaces.title'")} orphans.none=${count(panel, "t('orphans.none')")}`)
+check('only this host\'s workspaces are listed (alias parsed off ssh:// paths)',
+  count(panel, 'aliasOfWorkspacePath(path) === activeWorkspaceHost') === 2,
+  `filtered lists=${count(panel, 'aliasOfWorkspacePath(path) === activeWorkspaceHost')}`)
+check('the fallback source lists the pre-filtered orphan lists directly',
+  /: orphanMounted,/u.test(panel) && /: orphanDisabled,/u.test(panel)
+  && count(panel, '(status.mounted ?? []).filter((path) => aliasOfWorkspacePath(path) === activeWorkspaceHost)') === 1
+  && count(panel, '(status.disabled ?? []).filter((path) => aliasOfWorkspacePath(path) === activeWorkspaceHost)') === 1,
+  `orphanMounted=${count(panel, ': orphanMounted,')} orphanDisabled=${count(panel, ': orphanDisabled,')}`)
+
+const mountWireStart = panel.indexOf('mountNew: activeWorkspaceHost !== null')
+const mountWireEnd = panel.indexOf('onClose: closeWorkspaceDialog,', mountWireStart)
+const mountWire = mountWireStart >= 0 && mountWireEnd > mountWireStart
+  ? panel.slice(mountWireStart, mountWireEnd)
   : ''
-check('挂载新目录… closes this dialog and hands the same alias to the browser',
+check('挂载新目录… closes this dialog and hands the snapshot alias to the browser',
   mountWire !== ''
-  && mountWire.includes('setWorkspaceBrowserAlias(null)')
+  && mountWire.includes('const alias = activeWorkspaceHost')
+  && mountWire.includes('closeWorkspaceDialog()')
   && mountWire.includes('setBrowserAlias(alias)'),
   `mountWire.length=${mountWire.length}`)
+check('the fallback source passes mountNew: null (no host to hand over)',
+  mountWire !== '' && /\n\s*: null,/u.test(mountWire),
+  `mountWire=${mountWire.replace(/\s+/gu, ' ').slice(-120)}`)
 check('the workspace-level prompt editor is opened with scope=workspace',
   panel.includes("openPrompt: (workspacePath) => setPromptEditor({ scope: 'workspace', workspacePath })"))
 
 // ===========================================================================
-console.log('\n[the injected tab: lazy fetch, error + retry]')
+console.log('\n[closing / reopening the dialog resets the armed confirm]')
+// ===========================================================================
+// Arming "确认卸载" is a danger state: it must not survive a close, and it must
+// not be there the next time the dialog opens (from either source).
+check('resetUnmountArm() is one helper that clears the row AND the mode',
+  panel.includes("const resetUnmountArm = () => { setUnmountConfirm(null); setUnmountMode('detach') }"),
+  `definitions=${count(panel, 'const resetUnmountArm =')}`)
+{
+  const closeAt = panel.indexOf('const closeWorkspaceDialog = () =>')
+  const closeBody = closeAt >= 0 ? bracesOf(panel, closeAt) : ''
+  check('closeWorkspaceDialog() clears BOTH sources and the armed confirm',
+    closeBody !== ''
+    && closeBody.includes('setWorkspaceBrowserAlias(null)')
+    && closeBody.includes('setOrphanDialog(false)')
+    && closeBody.includes('resetUnmountArm()'),
+    `closeBody=${closeBody.replace(/\s+/gu, ' ')}`)
+  check('every close path runs that helper, not a bare state clear',
+    panel.includes('onClose: closeWorkspaceDialog,')
+    && count(panel, 'onClose: () => setWorkspaceBrowserAlias(null)') === 0,
+    `helperClose=${count(panel, 'onClose: closeWorkspaceDialog,')} bareClose=${count(panel, 'onClose: () => setWorkspaceBrowserAlias(null)')}`)
+  check('cancel reuses the same reset helper (one definition of "unarm")',
+    panel.includes('cancelUnmount: resetUnmountArm,')
+    && count(source, "setUnmountConfirm(null); setUnmountMode('detach')") === 1,
+    `cancelWire=${count(panel, 'cancelUnmount: resetUnmountArm,')} inlineResets=${count(source, "setUnmountConfirm(null); setUnmountMode('detach')")}`)
+}
+check('arming a row still sets both the row and the safe default mode',
+  panel.includes("armUnmount: (path) => { setUnmountConfirm(path); setUnmountMode('detach') }"),
+  `armWire=${count(panel, "armUnmount: (path) => { setUnmountConfirm(path); setUnmountMode('detach') }")}`)
+
+// ===========================================================================
+console.log('\n[the dialogs render OUTSIDE both tab panels]')
+// ===========================================================================
+// The config tab unmounts when you switch tabs. A dialog rendered inside it
+// would be torn down by a tab switch, so every dialog is a sibling of the tab
+// panels at the root of the panel's tree.
+for (const [label, marker] of [
+  ['HostWorkspacesDialog', 'jsx(HostWorkspacesDialog, {'],
+  ['DirectoryBrowser', 'jsx(DirectoryBrowser, {'],
+  ['AgentPromptsEditor', 'jsx(AgentPromptsEditor, {'],
+  ['NiubashDialog', 'jsx(NiubashDialog, {'],
+]) {
+  const at = panel.indexOf(marker)
+  check(`${label} renders outside the config tab panel (a tab switch cannot unmount it)`,
+    at >= 0 && configRange.start >= 0 && (at < configRange.start || at > configRange.end),
+    `renderAt=${at} configPanel=[${configRange.start}, ${configRange.end}]`)
+  check(`${label} renders outside the injected tab panel too`,
+    at >= 0 && injectedRange.start >= 0 && (at < injectedRange.start || at > injectedRange.end),
+    `renderAt=${at} injectedPanel=[${injectedRange.start}, ${injectedRange.end}]`)
+}
+check('the config tab panel really does span JSX with nested braces (the range is meaningful)',
+  configRange.body.trim().startsWith('{') && configRange.body.trim().endsWith('}')
+  && configRange.body.includes("t('shells.title')")
+  && configRange.body.length > 1000
+  && !configRange.body.includes('HostWorkspacesDialog'),
+  `configRange.body.length=${configRange.body.length}`)
+
+// ===========================================================================
+console.log('\n[the dialog action props reach the panel\'s real handlers]')
+// ===========================================================================
+// A stub (`() => {}`) keeps every structural assertion green while unmount and
+// enable do nothing: pin the props to the named handlers AND the handlers to
+// their endpoints.
+check('unmount / enable are the named handlers, not inline stubs',
+  panel.includes('unmount: handleUnmount,')
+  && panel.includes('enable: handleEnable,'),
+  `unmountWire=${count(panel, 'unmount: handleUnmount,')} enableWire=${count(panel, 'enable: handleEnable,')}`)
+check('handleUnmount posts to the unmount API with the chosen mode',
+  panel.includes('const handleUnmount = async (workspacePath, mode) => {')
+  && panel.includes('const result = await fetchJson(API.unmount, {')
+  && panel.includes('body: JSON.stringify({ workspacePath, mode: effectiveMode }),'),
+  `handleUnmount defs=${count(panel, 'const handleUnmount = async')} unmountApi=${count(panel, 'fetchJson(API.unmount,')}`)
+check('handleEnable posts to the enable API and re-reads the status',
+  panel.includes('const handleEnable = async (workspacePath) => {')
+  && panel.includes('const result = await fetchJson(API.enable, {')
+  && panel.includes('body: JSON.stringify({ workspacePath, unarchiveSessions: true }),'),
+  `handleEnable defs=${count(panel, 'const handleEnable = async')} enableApi=${count(panel, 'fetchJson(API.enable,')}`)
+check('busy flags are handed over so a row cannot be double-clicked',
+  panel.includes('unmountBusy,') && panel.includes('enableBusy,')
+  && dialog.includes('const busy = unmountBusy === wsPath')
+  && dialog.includes('const busy = enableBusy === wsPath'),
+  `unmountBusy rows=${count(dialog, 'const busy = unmountBusy === wsPath')} enableBusy rows=${count(dialog, 'const busy = enableBusy === wsPath')}`)
+
+// ===========================================================================
+console.log('\n[aliasOfWorkspacePath: only `/` ends an alias, so `@` survives]')
+// ===========================================================================
+// Review fix: `[^/@\s]+` truncated `ssh://user@host/x` to `user`, which dropped
+// every workspace of an alias containing `@` out of its host card. Only `/` (and
+// whitespace) may end an alias, matching lib/protocol.js's `^ssh:\/\/([^/]+)`.
+const aliasFnAt = source.indexOf('function aliasOfWorkspacePath (path) {')
+const aliasFnBody = aliasFnAt < 0 ? '' : bracesOf(source, aliasFnAt)
+check('the alias regex treats only / and whitespace as the terminator',
+  aliasFnBody.includes('const match = /^ssh:\\/\\/([^/\\s]+)/u.exec(String(path ?? \'\'))'),
+  `aliasFn=${aliasFnBody.replace(/\s+/gu, ' ').slice(0, 200)}`)
+check('the old @-splitting character class is gone from the alias parser',
+  aliasFnBody !== '' && !aliasFnBody.includes('[^/@'),
+  `stale character class in aliasOfWorkspacePath=${count(aliasFnBody, '[^/@')}`)
+check('the panel and the dialog filter parse aliases without splitting on @',
+  count(panel, 'aliasOfWorkspacePath(') === 3
+  && !panel.includes('[^/@'),
+  `helper uses in the panel=${count(panel, 'aliasOfWorkspacePath(')} atSplitClasses=${count(panel, '[^/@')}`)
+
+// ===========================================================================
+console.log('\n[the injected tab: lazy fetch, banner + retry WITHOUT evicting content]')
 // ===========================================================================
 check('InjectedContent is its own component with the documented props',
-  /function InjectedContent \(\{ t, info, error, loaded, onRetry \}\)/u.test(injected),
-  'expected InjectedContent({ t, info, error, loaded, onRetry })')
+  /function InjectedContent \(\{ t, info, error, onRetry \}\)/u.test(injected),
+  'expected InjectedContent({ t, info, error, onRetry })')
+check('the old `loaded` prop is gone from the component and the call site',
+  !injected.includes('loaded') && count(panel, 'loaded:') === 0,
+  `injected.loaded=${count(injected, 'loaded')} panel.loaded=${count(panel, 'loaded:')}`)
 check('the injected tab renders InjectedContent',
   count(panel, 'jsx(InjectedContent, {') === 1
   && /tab === 'injected' && jsx\('div', \{ className: 'sshwsp-tab-panel', children:\s*\n\s*jsx\(InjectedContent, \{/u.test(panel),
   `InjectedContent call sites=${count(panel, 'jsx(InjectedContent, {')}`)
-check('the panel hands over info / error / loaded / onRetry',
+check('the panel hands over info / error / onRetry',
   panel.includes('info: skillInfo,')
   && panel.includes('error: skillError,')
-  && panel.includes('loaded: skillInfo !== null || skillError !== null,')
   && panel.includes('onRetry: loadInjected,'))
+
+// The effect: only the tab switch may start the (single) request, and the guard
+// that makes it once-per-panel-lifetime is the ref — not `skillInfo !== null`,
+// which would re-fetch after every failed read.
+const guardAt = panel.indexOf("if (tab !== 'injected') return")
+const effectAt = guardAt < 0 ? -1 : panel.lastIndexOf('React.useEffect(', guardAt)
+const effectRange = blockRange(panel, effectAt)
+const effectBody = effectRange.body
+const effectDeps = effectRange.start < 0
+  ? ''
+  : panel.slice(effectRange.start, effectRange.end + 1 + 40)
 check('the fetch is lazy: the effect returns unless the injected tab is open',
-  panel.includes("if (tab !== 'injected') return")
-  && panel.includes('if (injectedRequestedRef.current) return')
-  && panel.includes('void loadInjected()'))
-check('the request is de-duplicated by a ref, not by state (no re-fetch on switch)',
-  panel.includes('const injectedRequestedRef = React.useRef(false)'))
+  effectBody.includes("if (tab !== 'injected') return")
+  && effectBody.includes('if (injectedRequestedRef.current) return')
+  && effectBody.includes('void loadInjected()'),
+  `effectBody=${effectBody.replace(/\s+/gu, ' ').slice(0, 220)}`)
+check('the request is de-duplicated by a ref, not by state (a failed read still counts as asked)',
+  panel.includes('const injectedRequestedRef = React.useRef(false)')
+  && count(panel, 'injectedRequestedRef.current') === 3
+  && !effectBody.includes('skillInfo')
+  && !effectBody.includes('skillError'),
+  `refReads=${count(panel, 'injectedRequestedRef.current')} effectMentionsSkillInfo=${effectBody.includes('skillInfo')}`)
+check('the effect re-runs on the tab and the callback only',
+  effectDeps.includes('}, [tab, loadInjected])'),
+  `deps=${effectDeps.slice(-60).replace(/\s+/gu, ' ')}`)
 check('exactly one /injected request site exists in the panel',
   count(panel, 'fetchJson(API.injected)') === 1,
   `fetchJson(API.injected) sites=${count(panel, 'fetchJson(API.injected)')}`)
 
-const loadStart = panel.indexOf('const loadInjected = React.useCallback(async () => {')
-const loadBody = loadStart >= 0 ? panel.slice(loadStart, panel.indexOf('}, [])', loadStart)) : ''
+const loadAt = panel.indexOf('const loadInjected = React.useCallback(async () =>')
+const loadBody = loadAt >= 0 ? bracesOf(panel, loadAt) : ''
+const loadTryAt = loadBody.indexOf('try {')
+const loadCatchAt = loadBody.indexOf('} catch (err) {')
+const loadTryBody = loadBody.slice(loadTryAt, loadCatchAt)
+const loadCatchBody = loadBody.slice(loadCatchAt)
 check('loadInjected marks the request as made BEFORE fetching',
   loadBody !== ''
   && loadBody.indexOf('injectedRequestedRef.current = true') >= 0
   && loadBody.indexOf('injectedRequestedRef.current = true') < loadBody.indexOf('await fetchJson(API.injected)'),
   `markAt=${loadBody.indexOf('injectedRequestedRef.current = true')} fetchAt=${loadBody.indexOf('await fetchJson(API.injected)')}`)
-check('a failed read clears nothing but the error: success clears it',
-  loadBody.includes('setSkillError(null)') && loadBody.includes('setSkillError(err.message)'))
+check('a failed read clears nothing but the error (no setSkillInfo on the failure path)',
+  loadCatchBody.includes('setSkillError(err.message)')
+  && !loadCatchBody.includes('setSkillInfo(')
+  && !loadBody.includes('setSkillInfo(null)'),
+  `catchBody=${loadCatchBody.replace(/\s+/gu, ' ').slice(0, 160)} clearCalls=${count(loadBody, 'setSkillInfo(null)')}`)
+check('a successful read clears the previous error',
+  loadTryBody.includes('setSkillInfo(data)') && loadTryBody.includes('setSkillError(null)'),
+  `tryBody=${loadTryBody.replace(/\s+/gu, ' ').slice(0, 160)}`)
 
-const refreshStart = panel.indexOf('const refresh = React.useCallback(async () => {')
-const refreshBody = refreshStart >= 0 ? panel.slice(refreshStart, panel.indexOf('}, [loadInjected])', refreshStart)) : ''
-check('refresh() re-reads the injected content only once it was loaded before',
-  refreshBody !== ''
-  && refreshBody.includes('if (injectedRequestedRef.current) await loadInjected()')
+const refreshAt = panel.indexOf('const refresh = React.useCallback(async () => {')
+const refreshBody = refreshAt >= 0 ? bracesOf(panel, refreshAt) : ''
+check('refresh() re-reads the injected content only once it was requested before',
+  refreshBody.includes('if (injectedRequestedRef.current) await loadInjected()')
   && count(panel, 'if (injectedRequestedRef.current) await loadInjected()') === 1,
   `refreshBody.length=${refreshBody.length}`)
 check('refresh() is rebuilt around loadInjected (its dependency), not a stale closure',
@@ -361,12 +689,30 @@ check('refresh() is rebuilt around loadInjected (its dependency), not a stale cl
 
 check('a failed read shows injected.loadFail with the message',
   injected.includes("t('injected.loadFail', { msg: error })"))
-check('...and offers a retry button wired to onRetry',
-  injected.includes("children: t('remote.retry')")
-  && injected.includes('onClick: onRetry'))
-check('the tab shows loading until the first reply or error arrives',
-  injected.includes('if (!loaded || info === null)')
-  && injected.includes("children: t('panel.loading')"))
+check('the error is a banner, not an early return: the error page branch is gone',
+  !injected.includes('if (error !== null) {')
+  && injected.includes('const errorBar = error === null ? null : jsxs(\'div\', {')
+  && count(injected, 'errorBar') >= 3,
+  `errorBar uses=${count(injected, 'errorBar')} earlyReturn=${count(injected, 'if (error !== null)')}`)
+check('the banner and the three content blocks share ONE return branch',
+  /return jsxs\('div', \{ children: \[\s*\n\s*hint,\s*\n[\s\S]{0,160}?errorBar,/.test(injected)
+  && injected.indexOf('errorBar,', injected.lastIndexOf('errorBar =')) < injected.indexOf("t('injected.guidance')", injected.lastIndexOf('errorBar =')),
+  `bannerAt=${injected.indexOf('errorBar,', injected.lastIndexOf('errorBar ='))} guidanceAt=${injected.indexOf("t('injected.guidance')", injected.lastIndexOf('errorBar ='))}`)
+check('the retry button carries its own 读取中… state and is disabled while busy',
+  injected.includes('const [retrying, setRetrying] = React.useState(false)')
+  && injected.includes('if (retrying) return')
+  && injected.includes('disabled: retrying,')
+  && injected.includes('onClick: retry,')
+  && injected.includes("children: retrying ? t('injected.retrying') : t('remote.retry')"),
+  `retrying=${count(injected, 'retrying')}`)
+check('the retry handler awaits onRetry and always clears its busy flag',
+  /const retry = async \(\) => \{[\s\S]{0,180}?try \{ await onRetry\(\) \} finally \{ setRetrying\(false\) \}/u.test(injected),
+  'expected try/finally around onRetry')
+check('the loading state only shows when nothing was ever received',
+  injected.includes('if (info === null) {')
+  && injected.includes('errorBar ?? jsx(\'div\', { className: \'sshwsp-empty\', children: t(\'panel.loading\') })')
+  && !injected.includes('if (!loaded ||'),
+  `infoGate=${count(injected, 'if (info === null)')} loadingFallback=${count(injected, "t('panel.loading')")}`)
 check('the three read-only blocks survive the move into the tab',
   injected.includes("t('injected.guidance')")
   && injected.includes("t('injected.skill')")
@@ -386,11 +732,90 @@ check('.sshwsp-tab.is-active paints the selected tab from theme tokens',
   /\.sshwsp-tab\.is-active \{[^}]*var\(--dsw-alias-label-primary[^}]*var\(--dsw-alias-button-info-fill/u.test(source))
 check('.sshwsp-tab has a hover state',
   /\.sshwsp-tab:hover \{[^}]*var\(--dsw-alias-label-primary/u.test(source))
-check('every tab colour is a theme variable (no bare hex outside a fallback)',
-  /\.sshwsp-tab \{[^}]*color:\s*var\(--dsw-alias-label-secondary[^}]*\}/u.test(source)
-  && /\.sshwsp-tabs \{[^}]*var\(--dsw-alias-border-l2/u.test(source))
 check('the tab strip can scroll instead of squeezing labels on a narrow panel',
   /\.sshwsp-tabs \{[^}]*overflow-x:\s*auto/u.test(source))
+check('a keyboard-focused tab draws an inset focus ring from a theme token',
+  /\.sshwsp-tab:focus-visible \{[^}]*outline:\s*2px solid var\(--dsw-alias-button-info-fill[^}]*outline-offset:\s*-2px/u.test(source),
+  'expected .sshwsp-tab:focus-visible with the info-fill token and -2px offset')
+
+// ---------------------------------------------------------------------------
+// A real scan, not a spot check: every `var(--token, #fallback)` call is removed
+// (balanced-paren walk, because the fallbacks themselves contain `rgba(...)`),
+// and any hex left in a tab rule is a colour that ignores the theme.
+{
+  const literalStart = source.indexOf('tag.textContent = `')
+  const cssStart = literalStart < 0 ? -1 : literalStart + 'tag.textContent = `'.length
+  const cssEnd = cssStart < 0 ? -1 : source.indexOf('`\n      document.head.appendChild(tag)', cssStart)
+  const css = cssStart >= 0 && cssEnd > cssStart ? source.slice(cssStart, cssEnd) : ''
+
+  /** Drop every `var(...)` call, parentheses and all, keeping the rest verbatim. */
+  function stripVarCalls (text) {
+    let out = ''
+    let index = 0
+    while (index < text.length) {
+      if (text.startsWith('var(', index)) {
+        let depth = 0
+        let scan = index + 3
+        for (; scan < text.length; scan += 1) {
+          if (text[scan] === '(') depth += 1
+          else if (text[scan] === ')') {
+            depth -= 1
+            if (depth === 0) { scan += 1; break }
+          }
+        }
+        out += '§var§'
+        index = scan
+        continue
+      }
+      out += text[index]
+      index += 1
+    }
+    return out
+  }
+
+  const BARE_HEX = /#[0-9a-fA-F]{3,8}\b/u
+  check('the injected stylesheet literal was found (the scan below is not vacuous)',
+    css.length > 1000, `css.length=${css.length} cssStart=${cssStart} cssEnd=${cssEnd}`)
+
+  // Negative control first: the scanner must KEEP flagging a naked hex while
+  // ignoring the very same hex when it is a var() fallback.
+  {
+    const sample = ".sshwsp-tab { color: #fff; background: var(--dsw-alias-bg-layer-2, #123456); }"
+    const stripped = stripVarCalls(sample)
+    const hits = [...stripped.matchAll(/#[0-9a-fA-F]{3,8}\b/gu)].map(match => match[0])
+    check('the bare-hex scanner flags a naked hex but ignores a var() fallback',
+      hits.length === 1 && hits[0] === '#fff',
+      `hits=${JSON.stringify(hits)}`)
+  }
+
+  const rules = []
+  {
+    const rulePattern = /([^{}]+)\{([^{}]*)\}/gu
+    let match = rulePattern.exec(css)
+    while (match !== null) {
+      rules.push({ selector: match[1].trim(), body: match[2] })
+      match = rulePattern.exec(css)
+    }
+  }
+  const tabRules = rules.filter(rule => rule.selector.includes('.sshwsp-tab'))
+  const tabSelectors = tabRules.map(rule => rule.selector.replace(/\/\*[\s\S]*?\*\//gu, '').trim())
+  check('every tab rule in the stylesheet was found by the scan',
+    ['.sshwsp-tabs', '.sshwsp-tab', '.sshwsp-tab:hover', '.sshwsp-tab.is-active', '.sshwsp-tab:focus-visible']
+      .every(selector => tabSelectors.includes(selector)),
+    `selectors=${JSON.stringify(tabSelectors)}`)
+
+  const offenders = []
+  for (const rule of tabRules) {
+    const stripped = stripVarCalls(rule.body)
+    const hits = [...stripped.matchAll(/#[0-9a-fA-F]{3,8}\b/gu)].map(match => match[0])
+    if (hits.length > 0) {
+      offenders.push(`${rule.selector.replace(/\/\*[\s\S]*?\*\//gu, '').trim().replace(/\s+/gu, ' ')} → ${hits.join(', ')}`)
+    }
+  }
+  check('every tab colour is a theme variable (no bare hex outside a var() fallback)',
+    tabRules.length >= 5 && offenders.length === 0,
+    `rules=${tabRules.length} offenders=${JSON.stringify(offenders)}`)
+}
 
 console.log(`\n=== ${passes.length} passed, ${failures.length} failed ===`)
 if (failures.length > 0) {

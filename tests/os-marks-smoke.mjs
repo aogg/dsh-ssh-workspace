@@ -177,6 +177,9 @@ console.log('[aliasOfWorkspacePath]')
   check('a workspace path parses to its alias', marks.aliasOfWorkspacePath('ssh://win/D:/code/www') === 'win')
   check('an alias may not contain slashes', marks.aliasOfWorkspacePath('ssh://a/b/c') === 'a')
   check('a bare ssh://host with no trailing slash still parses', marks.aliasOfWorkspacePath('ssh://host') === 'host')
+  check('an alias MAY contain @ (ssh://user@host/x → user@host, the review fix)',
+    marks.aliasOfWorkspacePath('ssh://user@host/home/x') === 'user@host',
+    String(marks.aliasOfWorkspacePath('ssh://user@host/home/x')))
   check('a local path has no alias', marks.aliasOfWorkspacePath('/home/user/project') === undefined)
   check('an empty scheme has no alias', marks.aliasOfWorkspacePath('ssh:///x') === undefined)
   check('a missing path is tolerated', marks.aliasOfWorkspacePath(undefined) === undefined)
@@ -374,8 +377,12 @@ console.log('\n[wiring: the surfaces feed the os through]')
   // 0.4.1: the page's mounted list became the per-host workspace dialog, which
   // receives the alias's pin ONCE (the dialog only ever lists one host) and
   // hands that single `os` to every row's mark — no per-row path parsing left.
-  check('the workspace dialog picks the glyph from the host alias',
-    source.includes('hostOsByAlias.get(workspaceBrowserAlias)'))
+  // The review fix snapshots the alias into `activeWorkspaceHost` so the same
+  // dialog can also serve the host-less group (which pins nothing → undefined).
+  check('the workspace dialog picks the glyph from the snapshotted host alias',
+    source.includes('hostOsByAlias.get(activeWorkspaceHost)'))
+  check('the host-less fallback passes no os (generic mark)',
+    source.includes('os: activeWorkspaceHost !== null ? hostOsByAlias.get(activeWorkspaceHost) : undefined,'))
   check('...and each row renders that shared os through OsMarkIcon',
     source.includes("React.createElement(OsMarkIcon, { os, size: 16, className: 'sshwsp-entry-icon' })"))
   check('sidebar rows resolve the tag through the same identity maps',
