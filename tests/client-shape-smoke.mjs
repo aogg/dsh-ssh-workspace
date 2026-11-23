@@ -83,14 +83,16 @@ check('lib/client.js is excluded from the host entry points',
 console.log('\n[five-row list cap]')
 // Each long list is a scrolling viewport, not a truncation: dropping rows
 // would hide a row's controls (a tunnel you cannot see is one you cannot turn
-// off). The four sections the cap applies to are pinned here, because losing
+// off). The three viewports the cap applies to are pinned here, because losing
 // one of the wrappers silently brings back a panel that scrolls for pages.
+// 0.4.1 folded the page's mounted + detached sections into ONE list inside the
+// per-host 「浏览工作区」dialog, so the four wrappers became three.
 if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
   const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
   check('LIST_CAP is 5', /const LIST_CAP = 5\b/.test(client))
   check('CappedList is defined', /function CappedList \(/.test(client))
   const capped = (client.match(/jsx\(CappedList, \{/g) ?? []).length
-  check('all four lists are capped (hosts, forwards, mounted, detached)', capped === 4, `found ${capped} wrappers`)
+  check('all three lists are capped (hosts, forwards, host workspace dialog)', capped === 3, `found ${capped} wrappers`)
   check('the cap is measured, not assumed from a fixed row height',
     /getBoundingClientRect\(\)\.height/.test(client) && !/LIST_CAP \* \d+px/.test(client))
   check('a short list renders without a reserved scrollbar slot',
@@ -219,12 +221,15 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
   check('...in English too, so the two locales cannot diverge in meaning',
     /without/i.test(enHint) && /archived/i.test(enHint) && /deleted/i.test(enHint),
     enHint)
+  // 0.4.1 moved the two unmount buttons into HostWorkspacesDialog, where the
+  // arming callback is `armUnmount(wsPath)` and the confirmed one is
+  // `unmount(wsPath, unmountMode)` — the tooltip contract is unchanged.
   check('the hint is carried by the unmount button',
-    /title: t\('mounted\.detachHint'\),\s*\n\s*onClick: \(\) => \{ setUnmountConfirm\(wsPath\)/
+    /title: t\('mounted\.detachHint'\),\s*\n\s*onClick: \(\) => armUnmount\(wsPath\)/
       .test(client),
     'the button that starts the flow lost its explanation')
   check('...and by the confirm button, which replaces it once armed',
-    /title: t\('mounted\.detachHint'\),\s*\n\s*onClick: \(\) => handleUnmount\(wsPath, unmountMode\)/
+    /title: t\('mounted\.detachHint'\),\s*\n\s*onClick: \(\) => unmount\(wsPath, unmountMode\)/
       .test(client),
     'the tooltip vanishes at the exact moment the click becomes irreversible')
   check('the hint is not duplicated as a standing line in the row',
@@ -477,16 +482,17 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
 console.log('\n[dialog chrome: one title bar, aria wiring, conservative focus]')
 if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel))) {
   const client = readFileSync(path.join(packageRoot, clientRel), 'utf8')
-  check('every dialog uses the shared DialogHead', (client.match(/jsx\(DialogHead, \{/gu) ?? []).length === 9,
+  // 0.4.1 added HostWorkspacesDialog (the per-host workspace list) as the tenth.
+  check('every dialog uses the shared DialogHead', (client.match(/jsx\(DialogHead, \{/gu) ?? []).length === 10,
     `found ${(client.match(/jsx\(DialogHead, \{/gu) ?? []).length} call(s)`)
   check('DialogHead renders .sshwsp-dlg-head h2 with a stable id and the × control',
     /function DialogHead \(\{ title, id, onClose, closeLabel, closeHint \}\)/u.test(client)
     && /jsx\('h2', \{ id, children: title \}\)/u.test(client)
     && /className: 'sshwsp-icon-btn'/u.test(client))
   check('every backdrop is a labelled modal dialog',
-    (client.match(/role: 'dialog'/gu) ?? []).length === 9
-    && (client.match(/'aria-modal': 'true'/gu) ?? []).length === 9
-    && (client.match(/'aria-labelledby': headingId/gu) ?? []).length === 9,
+    (client.match(/role: 'dialog'/gu) ?? []).length === 10
+    && (client.match(/'aria-modal': 'true'/gu) ?? []).length === 10
+    && (client.match(/'aria-labelledby': headingId/gu) ?? []).length === 10,
     'screen readers cannot name a dialog that never points at its heading')
   check('the footer wraps instead of clipping buttons on a narrow dialog',
     /\.sshwsp-dialog-footer \{[^}]*flex-wrap:\s*wrap[^}]*row-gap:\s*8px/u.test(client))
@@ -573,9 +579,15 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
     (client.match(/className: 'sshwsp-hint'/gu) ?? []).length >= 5)
   check('the empty-forward line points at the next action',
     client.includes('还没有端口转发') && client.includes('保存并转发'))
-  check('the detached section still always renders (literal and semantics unchanged)',
-    client.includes("t('detached.title')") && client.includes("(status.disabled ?? []).length === 0")
-    && client.includes("t('detached.none')"))
+  // 0.4.1 removed the page's two workspace sections: the lists live in the
+  // per-host 「浏览工作区」dialog now, so the empty case must be answered THERE —
+  // in prose, like every other empty state in this panel. The keys themselves
+  // are deleted, so a leftover section cannot silently come back.
+  check('the detached page section and its keys are gone (entry moved into the host workspace dialog)',
+    !client.includes("t('detached.title')") && !client.includes("t('detached.none')"),
+    `detached.title=${client.includes("t('detached.title')")} detached.none=${client.includes("t('detached.none')")}`)
+  check('the host workspace dialog answers "nothing mounted here" as prose, not a placeholder',
+    /className: 'sshwsp-empty', children: t\('workspaces\.none'\)/u.test(client))
 }
 
 console.log('\n[the bundles parse]')

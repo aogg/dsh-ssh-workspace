@@ -187,7 +187,8 @@ console.log('\n[wiring]')
 const backdrops = [...source.matchAll(/className: 'sshwsp-backdrop'[^\n]*/g)].map(match => match[0])
 // 024b2d0: NiubashDialog joined the dialog family (the init flow's own
 // backdrop), taking the count from eight to nine.
-check('all nine dialog backdrops were found', backdrops.length === 9, `${backdrops.length} found`)
+// 0.4.1: HostWorkspacesDialog (one host's workspace list) is the tenth.
+check('all ten dialog backdrops were found', backdrops.length === 10, `${backdrops.length} found`)
 check('no backdrop still dismisses on a raw onClick',
   backdrops.every(line => !/onClick/.test(line)),
   backdrops.filter(line => /onClick/.test(line)).join(' | '))
@@ -195,13 +196,13 @@ check('no backdrop still dismisses on a raw onClick',
 // class and the spread, so the check looks at the element's opening rather
 // than one line: the REQUIREMENT is unchanged — every backdrop is armed.
 check('every backdrop spreads backdropDismiss',
-  backdrops.length === 9 && backdrops.every((line) => {
+  backdrops.length === 10 && backdrops.every((line) => {
     const at = source.indexOf(line)
     return at >= 0 && source.slice(at, at + 600).includes('...backdropDismiss(')
   }),
   backdrops.join(' | '))
-check('the helper is wired at exactly nine call sites',
-  (source.match(/\.\.\.backdropDismiss\(/gu) ?? []).length === 9,
+check('the helper is wired at exactly ten call sites',
+  (source.match(/\.\.\.backdropDismiss\(/gu) ?? []).length === 10,
   `${(source.match(/\.\.\.backdropDismiss\(/gu) ?? []).length} call(s)`)
 
 console.log('\n[wiring: each dialog keeps its own busy guard]')
@@ -280,10 +281,21 @@ function guardOf (componentName) {
     dialog.includes('API.niubashCancel') && !/AbortController\(\)/.test(dialog))
 }
 
+{
+  // The per-host workspace list (0.4.1) holds no in-flight work of its own:
+  // unmount/enable are per-row requests guarded on the row, so closing the
+  // dialog abandons nothing and must never be blocked.
+  const dialog = guardOf('HostWorkspacesDialog')
+  check('HostWorkspacesDialog closes on an outside click (closing loses nothing)',
+    dialog.includes('...backdropDismiss(onClose)'))
+  check('...and it does not grow a busy guard',
+    !/dismissBackdrop/.test(dialog))
+}
+
 console.log('\n[the dialog body still stops propagation-free dismissal]')
 
 check('the inner dialog panels keep their own click handling (unchanged)',
-  (source.match(/className: 'sshwsp-dialog[^']*',[\s\S]{0,400}?onClick: \((?:event|e)\) => (?:event|e)\.stopPropagation\(\)/gu) ?? []).length === 9,
+  (source.match(/className: 'sshwsp-dialog[^']*',[\s\S]{0,400}?onClick: \((?:event|e)\) => (?:event|e)\.stopPropagation\(\)/gu) ?? []).length === 10,
   `${(source.match(/className: 'sshwsp-dialog[^']*',[\s\S]{0,400}?onClick: \((?:event|e)\) => (?:event|e)\.stopPropagation\(\)/gu) ?? []).length} panel(s)`)
 
 console.log(`\n=== ${passes.length} passed, ${failures.length} failed ===`)

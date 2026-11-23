@@ -47,7 +47,7 @@ const SUITES = [
   'peer-mode',
   'diagnostics',
   'connection-errors',
-  'client-shape',  'backdrop-dismiss',
+  'client-shape',  'panel-tabs',  'backdrop-dismiss',
   'os-marks',
   'floating-display',
   'floating-menu',

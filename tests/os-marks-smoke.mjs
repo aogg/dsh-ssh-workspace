@@ -371,8 +371,13 @@ console.log('\n[wiring: the surfaces feed the os through]')
     source.includes('syncHostOsMarks(hostsData.hosts ?? [])'))
   check('plugin boot fetches the os map for non-panel surfaces',
     source.includes('refreshHostOsMarks()') && source.includes('refreshRemoteWorkspaceMarks()'))
-  check('the mounted list picks the glyph from the row path',
-    source.includes('hostOsByAlias.get(aliasOfWorkspacePath(wsPath))'))
+  // 0.4.1: the page's mounted list became the per-host workspace dialog, which
+  // receives the alias's pin ONCE (the dialog only ever lists one host) and
+  // hands that single `os` to every row's mark — no per-row path parsing left.
+  check('the workspace dialog picks the glyph from the host alias',
+    source.includes('hostOsByAlias.get(workspaceBrowserAlias)'))
+  check('...and each row renders that shared os through OsMarkIcon',
+    source.includes("React.createElement(OsMarkIcon, { os, size: 16, className: 'sshwsp-entry-icon' })"))
   check('sidebar rows resolve the tag through the same identity maps',
     source.includes('hostAliasTagByAlias.get(tagAlias)'))
   check('the pill text renders from the attribute, never a text node',
