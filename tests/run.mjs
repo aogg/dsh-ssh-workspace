@@ -52,6 +52,7 @@ const SUITES = [
   'floating-display',
   'floating-menu',
   'path-crumbs',
+  'name-autofill-ui',
   'default-path-ui',
   'host-key-recovery-ui',
   'browse-fallback',
