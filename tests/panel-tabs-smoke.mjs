@@ -1,6 +1,6 @@
 /**
- * The 0.4.1 panel shape: two page tabs, workspace dialogs, and the fallback
- * group for workspaces whose host is gone.
+ * The 0.4.1 panel shape: three page tabs, workspace dialogs, the fallback group
+ * for workspaces whose host is gone, and the inlined global prompt editor.
  *
  * The panel used to render everything on one page, including the "Mounted
  * workspaces" and "Detached workspaces" sections. 0.4.1 split the page into two
@@ -8,8 +8,11 @@
  * workspace lists into a dialog opened from each host card's 浏览工作区
  * (Browse workspaces) button. Later review fixes added the third entry point
  * (a host that was deleted or renamed leaves workspaces nobody owns) and made
- * the dialog a shared, fully parameterised component. That move is where the
- * risk lives:
+ * the dialog a shared, fully parameterised component. The global Agent prompt
+ * editor then moved OUT of a dialog and into its own 全局配置 (Global config)
+ * tab — the panel is now 配置 / 全局配置 / 自动注入内容 — and the config tab's
+ * "Agent prompts" section (title + 「全局配置」 button + hint) is gone. Those
+ * moves are where the risk lives:
  *
  *   1. the detached list MUST keep an entry point somewhere, or "enable" becomes
  *      unreachable once the page section is deleted — including for workspaces
@@ -20,12 +23,20 @@
  *      user is already reading;
  *   3. the old keys, state and section heads must be GONE, not merely dropped
  *      from one render branch (a leftover `detached.title` in the dictionary is
- *      how a removed surface silently comes back);
+ *      how a removed surface silently comes back — and so is a leftover
+ *      `prompts.title`, the removed config-page section head);
  *   4. the dialogs must render OUTSIDE the tab panels, or closing the dialog by
- *      switching tabs (the config panel unmounts) would take them down with it;
+ *      switching tabs (the panel unmounts) would take them down with it. The
+ *      global editor is the deliberate exception: it is rendered INLINE inside
+ *      the global tab panel (a `.sshwsp-form` + `.sshwsp-form-actions`, no
+ *      backdrop / DialogHead / `.sshwsp-dialog`), while the workspace-level
+ *      entry still opens the one dialog;
  *   5. the dialog's action props must be wired to the panel's REAL handlers —
  *      an empty `() => {}` stub would keep every structural assertion green
- *      while unmount / enable did nothing.
+ *      while unmount / enable did nothing;
+ *   6. the inline and the dialog rendering must share ONE body array and ONE
+ *      save path, or the two entry points drift and the tab silently edits a
+ *      different form than the dialog.
  *
  * Everything here reads lib/client.js as TEXT — no browser, no React, no SSH.
  * That is deliberate: the client is one bundle with no build step, so a source
@@ -102,6 +113,7 @@ const panel = bodyOf('RemoteWorkspacePanel')
 const hostCard = bodyOf('HostCard')
 const dialog = bodyOf('HostWorkspacesDialog')
 const injected = bodyOf('InjectedContent')
+const promptEditor = bodyOf('AgentPromptsEditor')
 
 // ===========================================================================
 console.log('\n[i18n: one zh and one en row per key]')
@@ -118,6 +130,8 @@ check('the two locale tables are both present and ordered zh → en',
 
 const NEW_I18N_KEYS = [
   'tabs.config',
+  // 0.4.1: the global prompt editor got its own tab.
+  'tabs.global',
   'hosts.workspaces',
   'hosts.workspacesHint',
   'workspaces.title',
@@ -169,7 +183,7 @@ function localeRows (key) {
 }
 
 // ===========================================================================
-console.log('\n[page tabs: config / injected, one panel at a time]')
+console.log('\n[page tabs: config / global / injected, one panel at a time]')
 // ===========================================================================
 const tabBarStart = source.indexOf("jsxs('div', { className: 'sshwsp-tabs'")
 const tabBarEnd = source.indexOf("className: 'sshwsp-tab-panel'", tabBarStart)
@@ -181,67 +195,121 @@ check('a tab bar renders before the first tab panel', tabBar !== '',
 check('the tab strip is a single ARIA tablist',
   count(source, "role: 'tablist'") === 1 && tabBar.includes("role: 'tablist'"),
   `role=tablist occurrences=${count(source, "role: 'tablist'")}`)
-check('it holds exactly two role=tab buttons',
-  count(tabBar, "role: 'tab'") === 2,
+check('it holds exactly three role=tab buttons',
+  count(tabBar, "role: 'tab'") === 3,
   `role: 'tab' occurrences in tab bar=${count(tabBar, "role: 'tab'")}`)
-check('the config tab is identified by data-sshwsp-tab="config"',
-  count(tabBar, "'data-sshwsp-tab': 'config'") === 1,
-  `occurrences=${count(tabBar, "'data-sshwsp-tab': 'config'")}`)
-check('the injected tab is identified by data-sshwsp-tab="injected"',
-  count(tabBar, "'data-sshwsp-tab': 'injected'") === 1,
-  `occurrences=${count(tabBar, "'data-sshwsp-tab': 'injected'")}`)
-check('aria-selected is bound to the active tab on both tabs',
-  count(tabBar, "'aria-selected'") === 2
+// The ORDER is part of the contract: 配置 / 全局配置 / 自动注入内容.
+const TAB_ORDER = ['config', 'global', 'injected']
+const tabOffsets = TAB_ORDER.map(name => tabBar.indexOf(`'data-sshwsp-tab': '${name}'`))
+check('the three tabs are config / global / injected, in that order',
+  tabOffsets.every(at => at >= 0)
+  && tabOffsets[0] < tabOffsets[1]
+  && tabOffsets[1] < tabOffsets[2],
+  `data-sshwsp-tab offsets=${JSON.stringify(tabOffsets)} (config, global, injected)`)
+for (const name of TAB_ORDER) {
+  check(`the ${name} tab is identified exactly once by data-sshwsp-tab="${name}"`,
+    count(tabBar, `'data-sshwsp-tab': '${name}'`) === 1,
+    `occurrences=${count(tabBar, `'data-sshwsp-tab': '${name}'`)} in tab bar`)
+}
+check('aria-selected is bound to the active tab on every tab',
+  count(tabBar, "'aria-selected'") === 3
   && tabBar.includes("'aria-selected': tab === 'config'")
+  && tabBar.includes("'aria-selected': tab === 'global'")
   && tabBar.includes("'aria-selected': tab === 'injected'"),
   `aria-selected=${count(tabBar, "'aria-selected'")}`)
-check('the active tab is painted with the is-active class (both tabs can be it)',
-  count(tabBar, 'is-active') === 2,
+check('the active tab is painted with the is-active class (any of the three can be it)',
+  count(tabBar, 'is-active') === 3,
   `is-active occurrences=${count(tabBar, 'is-active')}`)
-check('the tab labels go through t(): tabs.config and injected.title',
+check('the tab labels go through t(): tabs.config, tabs.global and injected.title',
   tabBar.includes("children: t('tabs.config')")
-  && tabBar.includes("children: t('injected.title')"))
+  && tabBar.includes("children: t('tabs.global')")
+  && tabBar.includes("children: t('injected.title')"),
+  `tabs.config=${count(tabBar, "t('tabs.config')")} tabs.global=${count(tabBar, "t('tabs.global')")} injected.title=${count(tabBar, "t('injected.title')")}`)
 check('clicking a tab sets the tab state',
   tabBar.includes("onClick: () => setTab('config')")
+  && tabBar.includes("onClick: () => setTab('global')")
   && tabBar.includes("onClick: () => setTab('injected')"))
 check('the panel opens on the config tab',
   panel.includes("const [tab, setTab] = React.useState('config')"),
   'expected React.useState(\'config\') for [tab, setTab]')
+
+// The config tab keeps the page head's four original sections (hosts / port
+// forwards / shells) plus the fallback group; the global editor has its own tab.
+const CONFIG_PANEL_MARKER = "tab === 'config' && jsxs('div', { className: 'sshwsp-tab-panel'"
+const GLOBAL_PANEL_MARKER = "tab === 'global' && jsx('div', { className: 'sshwsp-tab-panel'"
+const INJECTED_PANEL_MARKER = "tab === 'injected' && jsx('div', { className: 'sshwsp-tab-panel'"
 check('each tab body only renders on its own tab (one panel at a time)',
-  panel.includes("tab === 'config' && jsxs('div', { className: 'sshwsp-tab-panel'")
-  && panel.includes("tab === 'injected' && jsx('div', { className: 'sshwsp-tab-panel'")
-  && count(panel, "className: 'sshwsp-tab-panel'") === 2,
-  `tab-panel occurrences=${count(panel, "className: 'sshwsp-tab-panel'")}`)
+  panel.includes(CONFIG_PANEL_MARKER)
+  && panel.includes(GLOBAL_PANEL_MARKER)
+  && panel.includes(INJECTED_PANEL_MARKER)
+  && count(panel, "className: 'sshwsp-tab-panel'") === 3,
+  `config=${count(panel, CONFIG_PANEL_MARKER)} global=${count(panel, GLOBAL_PANEL_MARKER)} injected=${count(panel, INJECTED_PANEL_MARKER)} tab-panel occurrences=${count(panel, "className: 'sshwsp-tab-panel'")}`)
+check('the three tab panels are rendered in tab order (config → global → injected)',
+  panel.indexOf(CONFIG_PANEL_MARKER) < panel.indexOf(GLOBAL_PANEL_MARKER)
+  && panel.indexOf(GLOBAL_PANEL_MARKER) < panel.indexOf(INJECTED_PANEL_MARKER),
+  `configAt=${panel.indexOf(CONFIG_PANEL_MARKER)} globalAt=${panel.indexOf(GLOBAL_PANEL_MARKER)} injectedAt=${panel.indexOf(INJECTED_PANEL_MARKER)}`)
 check('the page head (title + refresh) is shared above the tabs',
   panel.includes("jsxs('div', { className: 'sshwsp-page-head', children: [")
   && count(panel, "className: 'sshwsp-page-head'") === 1,
   `page-head occurrences=${count(panel, "className: 'sshwsp-page-head'")}`)
 
-// The config tab keeps the four original sections plus the fallback group.
-const CONFIG_PANEL_MARKER = "tab === 'config' && jsxs('div', { className: 'sshwsp-tab-panel'"
 const configStart = panel.indexOf(CONFIG_PANEL_MARKER)
 const configEnd = panel.indexOf('// ---- /配置标签页', configStart)
 const configPanel = configStart >= 0 && configEnd > configStart
   ? panel.slice(configStart, configEnd)
   : ''
-check('the config tab keeps hosts / agent prompts / port forwards / shells',
+check('the config tab keeps hosts / port forwards / shells',
   configPanel !== ''
   && configPanel.includes("t('hosts.title')")
-  && configPanel.includes("t('prompts.title')")
   && configPanel.includes("t('forwards.title')")
   && configPanel.includes("t('shells.title')"),
-  `configPanel.length=${configPanel.length}`)
+  `configPanel.length=${configPanel.length} hosts=${count(configPanel, "t('hosts.title')")} forwards=${count(configPanel, "t('forwards.title')")} shells=${count(configPanel, "t('shells.title')")}`)
+// The removed section: its title, the 「全局配置」 button and the hint under it
+// all lived ONLY here, so any of them surviving inside the config panel means
+// the old surface was left behind (or resurrected).
+check('the config tab no longer carries an Agent-prompts section',
+  configPanel !== ''
+  && !configPanel.includes("t('prompts.title')")
+  && !configPanel.includes("t('prompts.globalConfig')")
+  && !configPanel.includes("t('prompts.hint')"),
+  `prompts.title=${count(configPanel, "t('prompts.title')")} prompts.globalConfig=${count(configPanel, "t('prompts.globalConfig')")} prompts.hint=${count(configPanel, "t('prompts.hint')")}`)
 check('the host-less fallback group lives INSIDE the config tab',
   configPanel.includes("t('orphans.title'") && configPanel.includes("t('orphans.hint')"),
   `orphans.title=${count(configPanel, "t('orphans.title'")} orphans.hint=${count(configPanel, "t('orphans.hint')")}`)
 {
   const hostsHeadAt = configPanel.indexOf("t('hosts.title')")
   const orphanHeadAt = configPanel.indexOf("t('orphans.title'")
-  const promptsHeadAt = configPanel.indexOf("t('prompts.title')")
-  check('the fallback group sits between the host list and the Agent-prompt section',
-    hostsHeadAt >= 0 && orphanHeadAt > hostsHeadAt && promptsHeadAt > orphanHeadAt,
-    `hostsAt=${hostsHeadAt} orphansAt=${orphanHeadAt} promptsAt=${promptsHeadAt}`)
+  const forwardsHeadAt = configPanel.indexOf("t('forwards.title')")
+  check('the fallback group sits between the host list and the port-forward section',
+    hostsHeadAt >= 0 && orphanHeadAt > hostsHeadAt && forwardsHeadAt > orphanHeadAt,
+    `hostsAt=${hostsHeadAt} orphansAt=${orphanHeadAt} forwardsAt=${forwardsHeadAt}`)
 }
+
+// ===========================================================================
+console.log('\n[the global tab: the global prompt editor, rendered inline]')
+// ===========================================================================
+const globalStart = panel.indexOf(GLOBAL_PANEL_MARKER)
+const globalEnd = panel.indexOf(INJECTED_PANEL_MARKER, globalStart)
+const globalPanel = globalStart >= 0 && globalEnd > globalStart
+  ? panel.slice(globalStart, globalEnd)
+  : ''
+check('the global tab renders a tab panel of its own, between config and injected',
+  globalPanel !== '' && globalPanel.includes('jsx(AgentPromptsEditor, {'),
+  `globalStart=${globalStart} globalEnd=${globalEnd} length=${globalPanel.length}`)
+check('it embeds the global-scope editor with inline: true',
+  globalPanel.includes("scope: 'global',")
+  && globalPanel.includes('inline: true,')
+  && globalPanel.includes('jsx(AgentPromptsEditor, {'),
+  `scope=${count(globalPanel, "scope: 'global',")} inline=${count(globalPanel, 'inline: true,')} editor=${count(globalPanel, 'jsx(AgentPromptsEditor, {')}`)
+check('a successful save from the tab raises the panel toast (the tab does not close)',
+  globalPanel.includes("onSaved: (message) => setToast({ kind: 'ok', text: message })"),
+  `onSaved=${count(globalPanel, 'onSaved:')} toast=${count(globalPanel, "setToast({ kind: 'ok'")}`)
+check('the inline editor is handed no onClose (there is no dialog to dismiss)',
+  !globalPanel.includes('onClose:'),
+  `onClose in the global panel=${count(globalPanel, 'onClose:')}`)
+check('the global editor is built with t() from the panel, not a second dictionary',
+  /jsx\(AgentPromptsEditor, \{\s*\n\s*scope: 'global',\s*\n\s*inline: true,\s*\n\s*t,/.test(panel),
+  'expected scope / inline / t props in that order')
 
 /** `{ start, end }` of the brace-matched block that starts after `from`. */
 function blockRange (text, from) {
@@ -257,8 +325,13 @@ function blockRange (text, from) {
  * falls inside this range. Used to prove the dialogs are NOT nested there.
  */
 const configRange = blockRange(panel, configStart)
-const injectedPanelAt = panel.indexOf("tab === 'injected' && jsx('div', { className: 'sshwsp-tab-panel'")
+const globalRange = blockRange(panel, globalStart)
+const injectedPanelAt = panel.indexOf(INJECTED_PANEL_MARKER)
 const injectedRange = blockRange(panel, injectedPanelAt)
+check('the ranges are three distinct, non-overlapping tab panels',
+  configRange.start >= 0 && globalRange.start > configRange.end
+  && injectedRange.start > globalRange.end,
+  `config=[${configRange.start}, ${configRange.end}] global=[${globalRange.start}, ${globalRange.end}] injected=[${injectedRange.start}, ${injectedRange.end}]`)
 
 // ===========================================================================
 console.log('\n[the old page sections are gone]')
@@ -270,6 +343,23 @@ for (const key of ['mounted.title', 'mounted.none', 'detached.title', 'detached.
     dictRows === 0 && callSites === 0,
     `${key}: dictRows=${dictRows} callSites=${callSites}`)
 }
+// The 全局配置 tab replaced the config-page section, so those three keys are gone
+// from BOTH dictionaries — a leftover row is how a deleted surface comes back.
+for (const key of ['prompts.title', 'prompts.globalConfig', 'prompts.globalTitle']) {
+  const dictRows = count(source, `'${key}':`)
+  const callSites = count(source, `t('${key}')`)
+  check(`${key} is deleted from both dictionaries and unreferenced`,
+    dictRows === 0 && callSites === 0,
+    `${key}: dictRows=${dictRows} callSites=${callSites}`)
+}
+check('prompts.hint survives (the shared editor body still explains the three levels)',
+  count(source, "'prompts.hint':") === 2
+  && source.includes("jsx('div', { className: 'sshwsp-hint', children: t('prompts.hint') })"),
+  `prompts.hint dict rows=${count(source, "'prompts.hint':")} call sites=${count(source, "t('prompts.hint')")}`)
+check('the workspace-level dialog entry (prompts.workspaceTitle) survives the move',
+  count(source, "'prompts.workspaceTitle':") === 2
+  && source.includes("t('prompts.workspaceConfig')"),
+  `workspaceTitle dict rows=${count(source, "'prompts.workspaceTitle':")} workspaceConfig=${count(source, "t('prompts.workspaceConfig')")}`)
 check('the removed section heads cannot come back as an h3 on the page',
   !source.includes("jsx('h3', { children: t('mounted.title') })")
   && !source.includes("jsx('h3', { children: t('detached.title') })"))
@@ -541,24 +631,48 @@ check('arming a row still sets both the row and the safe default mode',
   `armWire=${count(panel, "armUnmount: (path) => { setUnmountConfirm(path); setUnmountMode('detach') }")}`)
 
 // ===========================================================================
-console.log('\n[the dialogs render OUTSIDE both tab panels]')
+console.log('\n[the dialogs render OUTSIDE every tab panel]')
 // ===========================================================================
-// The config tab unmounts when you switch tabs. A dialog rendered inside it
-// would be torn down by a tab switch, so every dialog is a sibling of the tab
-// panels at the root of the panel's tree.
+// A tab panel unmounts when you switch tabs. A DIALOG rendered inside one would
+// be torn down by that switch, so every dialog is a sibling of the tab panels at
+// the root of the panel's tree. The AgentPromptsEditor is the one component with
+// two render sites: the inline one belongs INSIDE the global panel, the dialog
+// one (the workspace-level 「提示词」 entry) is checked as a dialog below.
 for (const [label, marker] of [
   ['HostWorkspacesDialog', 'jsx(HostWorkspacesDialog, {'],
   ['DirectoryBrowser', 'jsx(DirectoryBrowser, {'],
-  ['AgentPromptsEditor', 'jsx(AgentPromptsEditor, {'],
   ['NiubashDialog', 'jsx(NiubashDialog, {'],
 ]) {
   const at = panel.indexOf(marker)
   check(`${label} renders outside the config tab panel (a tab switch cannot unmount it)`,
     at >= 0 && configRange.start >= 0 && (at < configRange.start || at > configRange.end),
     `renderAt=${at} configPanel=[${configRange.start}, ${configRange.end}]`)
+  check(`${label} renders outside the global tab panel`,
+    at >= 0 && globalRange.start >= 0 && (at < globalRange.start || at > globalRange.end),
+    `renderAt=${at} globalPanel=[${globalRange.start}, ${globalRange.end}]`)
   check(`${label} renders outside the injected tab panel too`,
     at >= 0 && injectedRange.start >= 0 && (at < injectedRange.start || at > injectedRange.end),
     `renderAt=${at} injectedPanel=[${injectedRange.start}, ${injectedRange.end}]`)
+}
+{
+  const inlineEditorAt = panel.indexOf('jsx(AgentPromptsEditor, {')
+  const dialogEditorAt = panel.lastIndexOf('jsx(AgentPromptsEditor, {')
+  check('AgentPromptsEditor has exactly two render sites (inline tab + dialog)',
+    count(panel, 'jsx(AgentPromptsEditor, {') === 2
+    && inlineEditorAt >= 0 && dialogEditorAt > inlineEditorAt,
+    `render sites=${count(panel, 'jsx(AgentPromptsEditor, {')} inlineAt=${inlineEditorAt} dialogAt=${dialogEditorAt}`)
+  check('the inline editor renders INSIDE the global tab panel (that is its home)',
+    inlineEditorAt >= 0 && inlineEditorAt > globalRange.start && inlineEditorAt < globalRange.end,
+    `inlineEditorAt=${inlineEditorAt} globalPanel=[${globalRange.start}, ${globalRange.end}]`)
+  check('the workspace-level prompt DIALOG renders outside all three tab panels',
+    dialogEditorAt >= 0
+    && (dialogEditorAt > configRange.end && dialogEditorAt > globalRange.end && dialogEditorAt > injectedRange.end),
+    `dialogAt=${dialogEditorAt} panels=[${configRange.start}-${configRange.end}, ${globalRange.start}-${globalRange.end}, ${injectedRange.start}-${injectedRange.end}]`)
+  const dialogEditor = panel.slice(dialogEditorAt)
+  check('the dialog site passes the panel\'s promptEditor state and no inline flag',
+    /jsx\(AgentPromptsEditor, \{\s*\n\s*scope: promptEditor\.scope,/u.test(dialogEditor)
+    && !dialogEditor.slice(0, 400).includes('inline:'),
+    `dialogEditor=${dialogEditor.slice(0, 120).replace(/\s+/gu, ' ')}`)
 }
 check('the config tab panel really does span JSX with nested braces (the range is meaningful)',
   configRange.body.trim().startsWith('{') && configRange.body.trim().endsWith('}')
@@ -566,6 +680,91 @@ check('the config tab panel really does span JSX with nested braces (the range i
   && configRange.body.length > 1000
   && !configRange.body.includes('HostWorkspacesDialog'),
   `configRange.body.length=${configRange.body.length}`)
+check('the global tab panel really does span the inline form (the range is meaningful)',
+  globalRange.body.trim().startsWith('{') && globalRange.body.trim().endsWith('}')
+  && globalRange.body.includes("inline: true")
+  && globalRange.body.includes('AgentPromptsEditor')
+  && !globalRange.body.includes('HostWorkspacesDialog')
+  && !globalRange.body.includes("t('hosts.title')"),
+  `globalRange.body.length=${globalRange.body.length} inline=${count(globalRange.body, 'inline: true')}`)
+check('the injected tab panel really does span InjectedContent (the range is meaningful)',
+  injectedRange.body.includes('jsx(InjectedContent, {')
+  && !injectedRange.body.includes('AgentPromptsEditor'),
+  `injectedRange.body.length=${injectedRange.body.length}`)
+
+// ===========================================================================
+console.log('\n[AgentPromptsEditor: ONE body, two renderings (inline tab / dialog)]')
+// ===========================================================================
+check('the editor takes an inline flag that defaults to false (dialog behaviour unchanged)',
+  /function AgentPromptsEditor \(\{ scope, alias, workspacePath, t, onClose, onSaved, inline = false \}\)/u.test(promptEditor),
+  `signature=${(promptEditor.match(/function AgentPromptsEditor \([^)]*\)/u) ?? [''])[0]}`)
+check('the same field list is built ONCE and reused by both renderings',
+  promptEditor.includes('const body = [')
+  && count(promptEditor, '...body,') === 1
+  && promptEditor.includes('children: body })'),
+  `body=${count(promptEditor, 'const body = [')} spread=${count(promptEditor, '...body,')} dialogUse=${count(promptEditor, 'children: body })')}`)
+{
+  const inlineAt = promptEditor.indexOf('if (inline) {')
+  const inlineBranch = inlineAt >= 0 ? bracesOf(promptEditor, inlineAt + 'if (inline) '.length) : ''
+  const backdropAt = promptEditor.indexOf("className: 'sshwsp-backdrop'")
+  check('an inline branch exists, and the dialog return comes AFTER it',
+    inlineBranch !== '' && backdropAt > inlineAt,
+    `inlineAt=${inlineAt} branchLength=${inlineBranch.length} backdropAt=${backdropAt}`)
+  check('the inline branch draws the shared body inside a plain .sshwsp-form',
+    inlineBranch.includes("jsxs('div', { className: 'sshwsp-form', children: [")
+    && inlineBranch.includes('...body,'),
+    `form=${count(inlineBranch, "className: 'sshwsp-form'")} bodySpread=${count(inlineBranch, '...body,')}`)
+  check('its save button sits in .sshwsp-form-actions and goes through save()',
+    inlineBranch.includes("jsxs('div', { className: 'sshwsp-form-actions', children: [")
+    && inlineBranch.includes('onClick: save,')
+    && inlineBranch.includes('disabled: saving || loading,'),
+    `actions=${count(inlineBranch, 'sshwsp-form-actions')} saveCallback=${count(inlineBranch, 'onClick: save,')} disabled=${count(inlineBranch, 'disabled: saving || loading,')}`)
+  check('its button label is the same prompts.save / prompts.saving pair as the footer',
+    inlineBranch.includes("children: saving ? t('prompts.saving') : t('prompts.save')"))
+  check('the inline rendering has NO dialog chrome (no backdrop / head / footer / dismiss)',
+    !inlineBranch.includes('backdropDismiss')
+    && !inlineBranch.includes('DialogHead')
+    && !inlineBranch.includes('sshwsp-dialog')
+    && !inlineBranch.includes('dialog-footer')
+    && !inlineBranch.includes('onClose')
+    && !inlineBranch.includes('dismissBackdrop'),
+    `backdropDismiss=${count(inlineBranch, 'backdropDismiss')} DialogHead=${count(inlineBranch, 'DialogHead')} sshwsp-dialog=${count(inlineBranch, 'sshwsp-dialog')} onClose=${count(inlineBranch, 'onClose')}`)
+  const hookAt = promptEditor.indexOf('const headingId = useDialogId()')
+  const configHookAt = promptEditor.indexOf('useAgentPromptConfig((data) => {')
+  const saveAt = promptEditor.indexOf('const save = async () =>')
+  const bodyAt = promptEditor.indexOf('const body = [')
+  check('every hook and the load / save callbacks are declared ABOVE the branch (no conditional hooks)',
+    hookAt >= 0 && hookAt < inlineAt
+    && configHookAt >= 0 && configHookAt < inlineAt
+    && saveAt >= 0 && saveAt < inlineAt
+    && bodyAt >= 0 && bodyAt < inlineAt,
+    `headingIdAt=${hookAt} configHookAt=${configHookAt} saveAt=${saveAt} bodyAt=${bodyAt} inlineAt=${inlineAt}`)
+}
+check('the dialog rendering is unchanged (backdrop + DialogHead + dialog + footer cancel/save)',
+  promptEditor.includes("className: 'sshwsp-backdrop'")
+  && promptEditor.includes("role: 'dialog'")
+  && promptEditor.includes("'aria-modal': 'true'")
+  && promptEditor.includes("'aria-labelledby': headingId")
+  && promptEditor.includes('...backdropDismiss(dismissBackdrop)')
+  && promptEditor.includes('jsx(DialogHead, {')
+  && promptEditor.includes("className: 'sshwsp-dialog'")
+  && promptEditor.includes("className: 'sshwsp-dialog-footer'")
+  && promptEditor.includes("onClick: onClose, disabled: saving, children: t('editor.cancel')")
+  && promptEditor.includes('children: body })'),
+  `backdrop=${count(promptEditor, "className: 'sshwsp-backdrop'")} head=${count(promptEditor, 'jsx(DialogHead, {')} footer=${count(promptEditor, "className: 'sshwsp-dialog-footer'")}`)
+check('a save in flight cannot be dismissed (the dialog guards its own close)',
+  promptEditor.includes('const dismissBackdrop = () => { if (!saving && !loading) onClose() }'))
+check('the dialog title falls back to the 全局配置 tab name for a stray global scope',
+  promptEditor.includes("title: scope === 'global' ? t('tabs.global') : t('prompts.workspaceTitle'),"))
+check('a save reports through onSaved — the inline tab\'s toast path',
+  promptEditor.includes("onSaved?.(t('prompts.saveOk'))"))
+check('the inline branch added no backdrop: the bundle still has exactly ten dialogs',
+  count(source, '...backdropDismiss(') === 10
+  && count(source, "className: 'sshwsp-backdrop'") === 10,
+  `backdropDismiss calls=${count(source, '...backdropDismiss(')} backdrops=${count(source, "className: 'sshwsp-backdrop'")}`)
+check('.sshwsp-form-actions right-aligns the inline save button with a gap',
+  /\.sshwsp-form-actions \{[^}]*display:\s*flex[^}]*justify-content:\s*flex-end[^}]*gap:\s*8px/u.test(source),
+  `form-actions rules=${count(source, '.sshwsp-form-actions {')}`)
 
 // ===========================================================================
 console.log('\n[the dialog action props reach the panel\'s real handlers]')
