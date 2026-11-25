@@ -6,7 +6,8 @@
  * 比它要验证的东西更脆。这里沿用本仓库既有的源码文本断言风格（client-shape、
  * panel-tabs、backdrop-dismiss 都这么做）：切出组件源码，钉住「行为契约」那几行
  * —— 折叠是 DOM 存在性而不是 display:none、必填标记追加在 label 文本之后、
- * 「动过才写」只在可选设置展开时才初始化提示词草稿。
+ * 「动过才写」只在可选设置展开时才初始化提示词草稿（且必须已读到提示词配置，
+ * 否则不种空草稿——见下文 toggleOptional 的两条断言）。
  *
  * 语义要点：
  * - 操作系统下拉留在常显区：它决定远端命令方言，藏进折叠会让新建 Windows
@@ -216,8 +217,18 @@ console.log('[the 「已填 N 项」 count: non-default values only]')
 // ---------------------------------------------------------------------------
 console.log('[agent prompts: touched-on-expand, written only when touched]')
 // ---------------------------------------------------------------------------
+// The seeding statement itself, sliced out so the two checks below pin the
+// exact gate (and prove there is no other, ungated seeding call).
+const toggleAt = editor.indexOf('const toggleOptional = () =>')
+const toggleEnd = toggleAt >= 0 ? editor.indexOf('\n      }', toggleAt) : -1
+const toggle = toggleAt >= 0 && toggleEnd > toggleAt ? editor.slice(toggleAt, toggleEnd) : ''
 check('expanding with an untouched draft seeds an empty one (that is the "touched" mark)',
-  /const toggleOptional = \(\) => \{\n\s*const next = !optionalOpen\n\s*setOptionalOpen\(next\)\n\s*if \(next && promptLevel === undefined\) setPromptLevel\(\{ globs: \[\], scripts: \[\], disabled: \[\] \}\)/u.test(editor))
+  /const toggleOptional = \(\) => \{\n\s*const next = !optionalOpen\n\s*setOptionalOpen\(next\)\n\s*if \(next && promptLevel === undefined && promptConfig !== null\) setPromptLevel\(\{ globs: \[\], scripts: \[\], disabled: \[\] \}\)/u.test(editor))
+check('the seed is gated on the prompt config having actually been read (promptConfig !== null)',
+  (toggle.match(/setPromptLevel\(/gu) ?? []).length === 1
+  && toggle.includes('promptLevel === undefined && promptConfig !== null')
+  && !/promptLevel === undefined\)\s*setPromptLevel/u.test(toggle),
+  'a failed/absent prompt config must leave promptLevel undefined so the payload omits agentPrompts')
 check('the prompt rows render directly inside 可选设置 (no second disclosure)',
   !editor.includes("t('prompts.hostConfig')")
   && !editor.includes("t('prompts.collapse')")
@@ -227,6 +238,9 @@ check('the prompt rows render directly inside 可选设置 (no second disclosure
   `hintAt=${at(body, "t('prompts.hint')")} rowsAt=${at(body, 'PromptEntryRows')}`)
 check('the save payload still omits agentPrompts until the draft was touched',
   editor.includes('...(promptLevel !== undefined ? { agentPrompts: promptPayload(promptLevel.globs, promptLevel.scripts, promptLevel.disabled) } : {}),'))
+check('the prompt config fetch keeps its swallow-on-error shape (why the seed needs the extra gate)',
+  /const data = await fetchJson\(API\.agentPrompts\)\n\s*if \(alive\) onLoaded\(data\)/u.test(source)
+  && source.includes('catch { /* the panel works without the prompt configuration */ }'))
 check('the retired prompt keys are gone from both dictionaries',
   (source.match(/'prompts\.hostConfig':/gu) ?? []).length === 0
   && (source.match(/'prompts\.collapse':/gu) ?? []).length === 0
