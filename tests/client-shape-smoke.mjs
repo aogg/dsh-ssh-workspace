@@ -528,10 +528,62 @@ if (typeof clientRel === 'string' && existsSync(path.join(packageRoot, clientRel
   check('...with a readable 12px/700 primary-colour title and a stronger separator',
     /\.sshwsp-form-group-title \{[^}]*font-size:\s*12px[^}]*font-weight:\s*700[^}]*letter-spacing:\s*0[^}]*--dsw-alias-label-primary/u.test(client)
     && /\.sshwsp-form-group \+ \.sshwsp-form-group \{[^}]*--dsw-alias-border-l2[^}]*padding-top:\s*16px/u.test(client))
-  for (const key of ['editor.group.conn', 'editor.group.auth', 'editor.group.os', 'editor.group.behavior', 'editor.group.advanced']) {
+  for (const key of ['editor.group.conn', 'editor.group.auth', 'editor.group.os', 'editor.group.optional']) {
     check(`${key} exists in both locales`,
       (client.match(new RegExp(`'${key.replaceAll('.', '\\.')}': '[^']+'`, 'gu')) ?? []).length === 2)
   }
+  // 0.4.1: the editor is now four groups (connection / auth / OS / optional),
+  // and the two retired group keys must be gone from BOTH dictionaries with no
+  // call site left behind — a leftover row is how a removed surface returns.
+  for (const key of ['editor.group.behavior', 'editor.group.advanced']) {
+    check(`${key} is deleted from both dictionaries and unreferenced`,
+      (client.match(new RegExp(`'${key.replaceAll('.', '\\.')}':`, 'gu')) ?? []).length === 0
+      && !client.includes(`t('${key}')`))
+  }
+  // Required fields keep their label text verbatim and append the marker; the
+  // control carries aria-required. The label text itself is what e2e anchors on.
+  check('required labels append a .sshwsp-field-req marker after the text',
+    client.includes("const requiredMark = () => jsx('span', {")
+    && client.includes("className: 'sshwsp-field-req'")
+    && client.includes("'aria-hidden': 'true'")
+    && /\.sshwsp-field-req \{ margin-left:\s*3px; color:\s*var\(--dsw-alias-state-error-primary/u.test(client),
+    'the marker must be appended, never interleaved into the label text')
+  check('required controls carry aria-required and their fields pass required=true',
+    (client.match(/'aria-required': 'true'/gu) ?? []).length >= 4
+    && /field\(t\('editor\.alias'\),[\s\S]{0,200}?\), true\)/u.test(client)
+    && /field\(t\('editor\.host'\),[\s\S]{0,200}?\), true\)/u.test(client)
+    && /field\(t\('editor\.user'\),[\s\S]{0,200}?\), true\)/u.test(client)
+    && /field\(t\('editor\.keyPath'\),[\s\S]{0,200}?\), true\)/u.test(client)
+    && /field\(t\('editor\.password'\),[\s\S]{0,200}?\), true\)/u.test(client),
+    'aria-required + the trailing marker are what make a field required')
+  check('the optional group is a real disclosure button, collapsed by default',
+    client.includes("const [optionalOpen, setOptionalOpen] = React.useState(false)")
+    && client.includes("className: 'sshwsp-collapse-head'")
+    && client.includes("type: 'button',")
+    && client.includes("'aria-expanded': optionalOpen,")
+    && client.includes("...(optionalOpen ? { 'aria-controls': OPTIONAL_BODY_ID } : {}),")
+    && client.includes("children: jsx(ChevronIcon, {})")
+    && client.includes('optionalOpen && jsxs(\'div\', {')
+    && client.includes("'data-sshwsp-collapse': 'optional',"),
+    'aria-expanded / aria-controls / render-on-expand are the contract')
+  check('the optional header badges only when something is set',
+    client.includes("optionalSetCount > 0 && jsx('span', {")
+    && client.includes("className: 'sshwsp-collapse-badge'")
+    && client.includes("t('editor.optionalSet', { n: optionalSetCount })"))
+  // The old nested disclosure (a second button + collapse/expand labels) is
+  // retired: the prompt rows render straight inside 「可选设置」, and the three
+  // keys that only that button used are gone from both dictionaries.
+  check('the nested prompt disclosure is gone (rows render inside 可选设置)',
+    !client.includes("'prompts.hostConfig':") && !client.includes("t('prompts.hostConfig')")
+    && !client.includes("'prompts.collapse':") && !client.includes("t('prompts.collapse')")
+    && !client.includes("t('prompts.expandHint')")
+    && /'data-sshwsp-collapse': 'optional',[\s\S]{0,4000}?PromptEntryRows/u.test(client))
+  check('the collapse stylesheet uses host theme variables only',
+    /\.sshwsp-collapse-head:focus-visible \{[^}]*box-shadow:/u.test(client)
+    && /\.sshwsp-collapse-chevron \{[^}]*transition:\s*transform 120ms ease-out/u.test(client)
+    && /\.sshwsp-collapse-chevron\.is-open \{ transform:\s*rotate\(90deg\); \}/u.test(client)
+    && /\.sshwsp-collapse-body \{ display:\s*flex; flex-direction:\s*column; gap:\s*12px; \}/u.test(client)
+    && /prefers-reduced-motion: reduce\)[\s\S]{0,400}?\.sshwsp-collapse-chevron \{ transition:\s*none; \}/u.test(client))
   check('the port field is a class, not an inline flex-basis (so ≤560px can unpin it)',
     client.includes("className: 'sshwsp-field sshwsp-field-port'") && !client.includes("style: { flex: '0 0 110px' }")
     && /\.sshwsp-field-port \{[^}]*flex:\s*0 0 110px/u.test(client))

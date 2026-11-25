@@ -378,8 +378,8 @@ check('skillOpen state and its 查看内容/收起 toggle are gone',
 console.log('\n[host card: 浏览工作区 next to 浏览目录]')
 // ===========================================================================
 check('HostCard takes an onBrowseWorkspaces callback beside onBrowse',
-  /function HostCard \(\{ host, t, conn, onTest, onBrowse, onBrowseWorkspaces, onEdit,/u.test(hostCard),
-  'expected `onBrowse, onBrowseWorkspaces, onEdit` in the HostCard signature')
+  /function HostCard \(\{ host, t, conn, onTest, onBrowse, onBrowseWorkspaces, onPrompt, onEdit,/u.test(hostCard),
+  'expected `onBrowse, onBrowseWorkspaces, onPrompt, onEdit` in the HostCard signature')
 check('the 浏览工作区 button sits AFTER the 浏览目录 button',
   hostCard.indexOf("key: 'browse'") >= 0
   && hostCard.indexOf("key: 'workspaces'") > hostCard.indexOf("key: 'browse'"),
@@ -389,6 +389,25 @@ check('the button opens the host workspace dialog with the host alias',
 check('its label and hint go through t()',
   hostCard.includes("children: t('hosts.workspaces')")
   && hostCard.includes("title: t('hosts.workspacesHint')"))
+
+// 0.4.1: the everyday button row gained the host-level agent-prompt entry.
+// Order matters (浏览工作区 → Agent 提示词 → Niubash/编辑) and the button must
+// NOT be hidden behind `editable`: the prompt level is stored per alias in this
+// machine's dsh-ssh.json, so a read-only ~/.ssh/config host gets it too.
+check('the Agent 提示词 button sits AFTER 浏览工作区 and BEFORE 编辑',
+  hostCard.indexOf("key: 'prompts'") > hostCard.indexOf("key: 'workspaces'")
+  && hostCard.indexOf("key: 'prompts'") < hostCard.indexOf("key: 'edit'"),
+  `promptsAt=${hostCard.indexOf("key: 'prompts'")} workspacesAt=${hostCard.indexOf("key: 'workspaces'")} editAt=${hostCard.indexOf("key: 'edit'")}`)
+check('...and stays outside the danger group',
+  hostCard.indexOf("key: 'prompts'") < hostCard.indexOf("className: 'sshwsp-host-danger'"),
+  `promptsAt=${hostCard.indexOf("key: 'prompts'")} dangerAt=${hostCard.indexOf("className: 'sshwsp-host-danger'")}`)
+check('...it is NOT gated on `editable` (read-only ~/.ssh/config hosts get it too)',
+  /jsx\('button', \{\s*\n\s*key: 'prompts',/u.test(hostCard)
+  && !/editable && jsx\('button', \{\s*\n\s*key: 'prompts',/u.test(hostCard))
+check('...its label and hint go through t()',
+  hostCard.includes("children: t('hosts.prompts')")
+  && hostCard.includes("title: t('hosts.promptsHint')")
+  && hostCard.includes('onClick: () => onPrompt(host.alias)'))
 
 // The panel owns three entry points into one dialog: one host's list, the
 // host-less fallback, and (from inside the dialog) the directory browser.
@@ -407,6 +426,18 @@ check('its label and hint go through t()',
     panel.includes('const [workspaceBrowserAlias, setWorkspaceBrowserAlias] = React.useState(null)')
     && panel.includes('const [orphanDialog, setOrphanDialog] = React.useState(false)'))
 }
+
+// 0.4.1: the host card's prompt button reuses the ONE AgentPromptsEditor dialog
+// (scope = host) instead of growing a second backdrop — the bundle's backdrop
+// count stays at ten (backdrop-dismiss-smoke pins that).
+check('the panel wires onPrompt to the shared editor with scope=host',
+  panel.includes('onPrompt: (alias) => setPromptEditor({ scope: \'host\', alias }),'),
+  `onPrompt wire=${count(panel, 'onPrompt: (alias) =>')}`)
+check('the prompt editor takes the host alias from the caller when scope is host',
+  panel.includes("alias: promptEditor.scope === 'host'")
+  && panel.includes('? promptEditor.alias')
+  && panel.includes("promptEditor.workspacePath.replace(/^ssh:\\/\\/([^/]+)\\//u, '$1')"),
+  'a host scope carries its own alias; a workspace scope keeps deriving it')
 
 // ===========================================================================
 console.log('\n[the host-less fallback group: hosts get deleted, workspaces stay]')
@@ -755,7 +786,13 @@ check('the dialog rendering is unchanged (backdrop + DialogHead + dialog + foote
 check('a save in flight cannot be dismissed (the dialog guards its own close)',
   promptEditor.includes('const dismissBackdrop = () => { if (!saving && !loading) onClose() }'))
 check('the dialog title falls back to the 全局配置 tab name for a stray global scope',
-  promptEditor.includes("title: scope === 'global' ? t('tabs.global') : t('prompts.workspaceTitle'),"))
+  promptEditor.includes('title: scope === \'global\'')
+  && promptEditor.includes("? t('tabs.global')"))
+check('...and names the host for a scope=host dialog (prompts.hostTitle with {alias})',
+  promptEditor.includes(": scope === 'host'")
+  && promptEditor.includes("? t('prompts.hostTitle', { alias: alias ?? '' })")
+  && promptEditor.includes(": t('prompts.workspaceTitle'),"),
+  'host scope carries its alias into the title; workspace scope keeps its own title')
 check('a save reports through onSaved — the inline tab\'s toast path',
   promptEditor.includes("onSaved?.(t('prompts.saveOk'))"))
 check('the inline branch added no backdrop: the bundle still has exactly ten dialogs',

@@ -55,6 +55,7 @@ const SUITES = [
   'name-autofill-ui',
   'default-path-ui',
   'host-key-recovery-ui',
+  'host-editor-optional',
   'browse-fallback',
   'projection-relax',
   'projection-real',
