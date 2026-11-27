@@ -355,6 +355,31 @@ const windowDouble = {
   requestAnimationFrame: (callback) => { callback(); return 1 },
 }
 
+// The submenu is fixed-positioned, so the client closes it on any scroll (and
+// on resize). The double records those listeners so the closure can be driven
+// and the teardown verified.
+const windowListeners = new Map()
+windowDouble.addEventListener = (type, handler, options) => {
+  const capture = options === true || options?.capture === true
+  const key = `${type}:${capture ? 1 : 0}`
+  if (!windowListeners.has(key)) windowListeners.set(key, new Set())
+  windowListeners.get(key).add(handler)
+}
+windowDouble.removeEventListener = (type, handler, options) => {
+  const capture = options === true || options?.capture === true
+  windowListeners.get(`${type}:${capture ? 1 : 0}`)?.delete(handler)
+}
+windowDouble.listenersFor = (type) => [
+  ...(windowListeners.get(`${type}:1`) ?? []),
+  ...(windowListeners.get(`${type}:0`) ?? []),
+]
+windowDouble.listenerKeys = () => [...windowListeners.keys()]
+windowDouble.dispatch = (type) => {
+  const event = { type, target: windowDouble }
+  for (const handler of windowDouble.listenersFor(type)) handler(event)
+  return event
+}
+
 // A localStorage double: real map semantics plus switches that make reads /
 // writes throw, so the entry cache's silent-ignore contract is driven for real
 // (privacy mode, quota) instead of being assumed.
@@ -426,7 +451,8 @@ const factory = new Function(
   'setTimeout', 'clearTimeout', 'KeyboardEvent', 'MutationObserver', 'console',
   `${floatingSource}
   return { installFloatingMenu, installFloatingWorkspaces, refreshFloatingEntries, floatingStore,
-    renderFloatingSubmenu, selectFloatingEntry, enterFloating, exitFloating, floatingState: () => floatingActive }
+    renderFloatingSubmenu, selectFloatingEntry, enterFloating, exitFloating,
+    positionFloatingSubmenu, floatingState: () => floatingActive }
 `,
 )
 
@@ -692,6 +718,97 @@ console.log('\n[viewport clamp after the menu grew]')
 }
 
 // ---------------------------------------------------------------------------
+console.log('\n[submenu: fixed viewport placement from the entry row rect]')
+
+{
+  // Regression for "the injected submenu is entirely invisible": the card was
+  // absolutely positioned to the right of the row, so the core menu viewport's
+  // overflow:auto (the core `scrollable` class) clipped it away entirely. It is
+  // now position:fixed and placed in JS from the row's rect. The CSS half is
+  // pinned from source (a DOM double has no style engine); the coordinate math
+  // and the scroll/resize drift guards run for real.
+  const baseRule = /\[data-sshwsp-float-item\] \.sshwsp-fsub \{([^}]*)\}/.exec(source)
+  check('the submenu rule is position: fixed',
+    baseRule !== null && baseRule[1].includes('position: fixed'),
+    baseRule === null ? 'rule not found' : baseRule[1])
+  check('...and no longer carries the absolute offsets that were clipped away',
+    baseRule !== null &&
+      !baseRule[1].includes('left: calc(100% + 10px)') && !baseRule[1].includes('bottom: -4px'),
+    baseRule === null ? 'rule not found' : baseRule[1])
+  check('...and stacks above the core portal menu (z-index 1200 vs the portal 1100)',
+    baseRule !== null && baseRule[1].includes('z-index: 1200'),
+    baseRule === null ? 'rule not found' : baseRule[1])
+  const flipRule = /\[data-sshwsp-float-item\] \.sshwsp-fsub\[data-sshwsp-float-flip\] \{([^}]*)\}/.exec(source)
+  check('the flip rule only clears the old absolute offsets (JS owns left/top)',
+    flipRule !== null &&
+      !flipRule[1].includes('calc(100% + 10px)') && !flipRule[1].includes('top: -4px'),
+    flipRule === null ? 'flip rule not found' : flipRule[1])
+
+  dispatch(rows['w-parent'].actions, 'click', {})
+  const { menu, viewport } = buildMenu()
+  documentDouble.body.appendChild(menu)
+  await flush()
+  const wrap = viewport.querySelector('[data-sshwsp-float-item]')
+  const sub = wrap.querySelector('[data-sshwsp-float-submenu]')
+  const holder = sub.parentNode
+  check('the submenu stays a DOM child of the entry row (hover / pointerdown / teardown depend on it)',
+    holder !== null && holder.className.split(/\s+/).includes('sshwsp-frow') &&
+      holder.querySelector('[data-sshwsp-float-submenu]') === sub && holder.contains(sub),
+    holder === null ? 'no parent' : holder.className)
+  check('a height-changing repaint re-places the open card (the fixed top measures the new height)',
+    floatingSource.includes('positionFloatingSubmenu(floatingSubmenu.holder, sub)'))
+
+  // Default: right of the row, bottom aligned. Window is 1024 × 800.
+  holder.__rect = { top: 300, left: 100, right: 196, bottom: 500, width: 96, height: 200, x: 100, y: 300 }
+  sub.__rect = { top: 0, left: 0, right: 200, bottom: 150, width: 200, height: 150, x: 0, y: 0 }
+  floating.positionFloatingSubmenu(holder, sub)
+  check('default placement is right of the row, bottom aligned (viewport coordinates)',
+    sub.style.left === '206px' && sub.style.top === '354px' &&
+      !sub.hasAttribute('data-sshwsp-float-flip'),
+    JSON.stringify({ left: sub.style.left, top: sub.style.top, flip: sub.hasAttribute('data-sshwsp-float-flip') }))
+
+  // Right-edge overflow: 1000 + 10 = 1010, and 1010 + 200 > 1024 - 8, so the
+  // card flips to the row's left: 900 - 200 - 10 = 690.
+  holder.__rect = { top: 300, left: 900, right: 1000, bottom: 500, width: 100, height: 200, x: 900, y: 300 }
+  floating.positionFloatingSubmenu(holder, sub)
+  check('a right-edge overflow flips the card to the left of the row',
+    sub.style.left === '690px' && sub.hasAttribute('data-sshwsp-float-flip'),
+    JSON.stringify({ left: sub.style.left, flip: sub.hasAttribute('data-sshwsp-float-flip') }))
+
+  // Extreme narrow window: neither side fits, so the card is pinned to the
+  // viewport margins instead of hanging outside it.
+  windowDouble.innerWidth = 240
+  windowDouble.innerHeight = 160
+  holder.__rect = { top: 100, left: 0, right: 100, bottom: 120, width: 100, height: 20, x: 0, y: 100 }
+  floating.positionFloatingSubmenu(holder, sub)
+  const narrowLeft = Number.parseFloat(sub.style.left)
+  const narrowTop = Number.parseFloat(sub.style.top)
+  check('a very narrow viewport still keeps the card clamped inside the viewport',
+    Number.isFinite(narrowLeft) && Number.isFinite(narrowTop) &&
+      narrowLeft >= 8 && narrowTop >= 8 &&
+      narrowLeft <= windowDouble.innerWidth - 8 && narrowTop <= windowDouble.innerHeight - 12,
+    JSON.stringify({ left: sub.style.left, top: sub.style.top }))
+  windowDouble.innerWidth = 1024
+  windowDouble.innerHeight = 800
+
+  console.log('\n[submenu: a scroll or resize closes the fixed card instead of letting it drift]')
+  check('the scroll guard is registered in the capture phase (inner menu scrolling)',
+    windowDouble.listenerKeys().includes('scroll:1'),
+    windowDouble.listenerKeys().join(','))
+  dispatch(wrap.querySelector('[role="menuitem"]'), 'click', {})
+  check('the card is open before the scroll', sub.hasAttribute('data-sshwsp-float-open'))
+  windowDouble.dispatch('scroll')
+  check('a captured scroll closes it (fixed does not follow the row)',
+    !sub.hasAttribute('data-sshwsp-float-open'))
+  dispatch(wrap.querySelector('[role="menuitem"]'), 'click', {})
+  windowDouble.dispatch('resize')
+  check('a window resize closes it too', !sub.hasAttribute('data-sshwsp-float-open'))
+
+  menu.remove()
+  await flush()
+}
+
+// ---------------------------------------------------------------------------
 console.log('\n[degrade: an unrecognized anchor leaves the menu untouched]')
 
 {
@@ -823,6 +940,13 @@ console.log('\n[entry cache: boot hydration, flicker-free repaint, one request p
   // Retire the original instance first, so the fresh client below is the only
   // observer: its capture / MutationObserver would race the new injection.
   menuDispose()
+  check('disposing the menu also removes its window scroll/resize drift guards',
+    windowDouble.listenersFor('scroll').length === 0 &&
+      windowDouble.listenersFor('resize').length === 0,
+    JSON.stringify({
+      scroll: windowDouble.listenersFor('scroll').length,
+      resize: windowDouble.listenersFor('resize').length,
+    }))
 
   // Seed the cache the way a successful refresh would have left it, then let a
   // fresh client instance evaluate: its boot hydration must pick this up and

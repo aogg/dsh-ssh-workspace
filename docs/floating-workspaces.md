@@ -44,6 +44,17 @@ A-prod，切到项目 B 时这三行仍在，列表很快被撑满，而它们�
 悬停桥又盖住了右侧 10px 间隙，穿越间隙不会误触发）；hover 到菜单其它行、
 注入块外按下鼠标与 Esc 仍是立即收起。
 
+定位：二级菜单是 **`position: fixed`**，坐标由入口行的
+`getBoundingClientRect()` 在 JS 里算（默认贴入口行右侧、底边对齐，右侧放不下
+翻到左边，最后整体钳制进视口）。这是**必须**的——官方菜单的内容区带核心的
+`scrollable` 类（`overflow-y: auto`），此前绝对定位的二级卡整块落在内容区右
+边界之外（实测卡 x≈359、内容区右边界 349），被 overflow 裁掉、**完全不可见**；
+实测 `position: fixed` 的后代不受祖先 overflow 裁剪，所以换 fixed 即可解决，
+无需把节点移到 `body`。节点仍然留在入口行里，hover / 外部 pointerdown /
+teardown 的 `contains()` 判定与悬停桥都照旧。代价是 fixed 不会跟着行滚动，
+所以菜单内容区或窗口发生滚动、以及窗口 resize 时二级菜单直接收起（不追着
+重新计算），避免卡片与入口行错位。
+
 键盘可达：注入的行是 `role="menuitem"` 的 button，位于官方菜单自己的
 viewport 里，Tab / Enter / Escape 走官方菜单的漫游路径。
 
