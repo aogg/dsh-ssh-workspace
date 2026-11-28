@@ -452,7 +452,8 @@ const factory = new Function(
   `${floatingSource}
   return { installFloatingMenu, installFloatingWorkspaces, refreshFloatingEntries, floatingStore,
     renderFloatingSubmenu, selectFloatingEntry, enterFloating, exitFloating,
-    positionFloatingSubmenu, floatingState: () => floatingActive }
+    positionFloatingSubmenu, pointerInFloatingSubmenuZone, SUBMENU_SAFE_MARGIN,
+    floatingState: () => floatingActive }
 `,
 )
 
@@ -480,6 +481,18 @@ const flush = async () => {
   flushMutations()
   await new Promise(resolve => setTimeout(resolve, 0))
 }
+
+// The close judgement uses the real 220ms grace period (the value is pinned
+// below, not changed by the tests). Waiting past it — instead of replacing
+// setTimeout with a fake clock — keeps the timers, the pointer bookkeeping and
+// the rect measurement running exactly as production does.
+const CLOSE_GRACE_WAIT = 260
+const pastCloseGrace = () => new Promise(resolve => setTimeout(resolve, CLOSE_GRACE_WAIT))
+
+// A real pointermove anywhere on the page. The client tracks it in the
+// document capture phase, which the double dispatches for real.
+const dispatchPointerMove = (x, y) =>
+  dispatch(documentDouble.body, 'pointermove', { clientX: x, clientY: y })
 
 // ---------------------------------------------------------------------------
 // The sidebar: one real workspace row with its ⋯ trigger, plus a second row.
@@ -791,18 +804,149 @@ console.log('\n[submenu: fixed viewport placement from the entry row rect]')
   windowDouble.innerWidth = 1024
   windowDouble.innerHeight = 800
 
-  console.log('\n[submenu: a scroll or resize closes the fixed card instead of letting it drift]')
+  console.log('\n[submenu: scroll / resize re-place the fixed card instead of closing it]')
   check('the scroll guard is registered in the capture phase (inner menu scrolling)',
     windowDouble.listenerKeys().includes('scroll:1'),
     windowDouble.listenerKeys().join(','))
+  // A fixed card does not follow its row, so a scroll used to CLOSE it — and on
+  // a real pointer path any inner-menu scroll therefore made the card vanish
+  // while the pointer was travelling toward it. It is now re-placed from the
+  // row's current rect (synchronously, no animation), and stays open.
+  holder.__rect = { top: 300, left: 100, right: 196, bottom: 500, width: 96, height: 200, x: 100, y: 300 }
+  sub.__rect = { top: 354, left: 206, right: 406, bottom: 504, width: 200, height: 150, x: 206, y: 354 }
   dispatch(wrap.querySelector('[role="menuitem"]'), 'click', {})
   check('the card is open before the scroll', sub.hasAttribute('data-sshwsp-float-open'))
+  check('...and placed right of the row, bottom aligned (left = row.right + 10)',
+    sub.style.left === '206px' && sub.style.top === '354px',
+    JSON.stringify({ left: sub.style.left, top: sub.style.top }))
+  const leftBeforeScroll = sub.style.left
+  const topBeforeScroll = sub.style.top
+  holder.__rect = { top: 340, left: 300, right: 396, bottom: 540, width: 96, height: 200, x: 300, y: 340 }
   windowDouble.dispatch('scroll')
-  check('a captured scroll closes it (fixed does not follow the row)',
-    !sub.hasAttribute('data-sshwsp-float-open'))
-  dispatch(wrap.querySelector('[role="menuitem"]'), 'click', {})
+  check('a captured scroll leaves the card open (no vanishing mid-scroll)',
+    sub.hasAttribute('data-sshwsp-float-open'))
+  check('...and re-places it from the row\'s new rect (left 396 + 10, top 540 + 4 - 150)',
+    sub.style.left === '406px' && sub.style.top === '394px' && sub.style.left !== leftBeforeScroll,
+    JSON.stringify({ left: sub.style.left, top: sub.style.top }))
+  holder.__rect = { top: 340, left: 300, right: 396, bottom: 640, width: 96, height: 300, x: 300, y: 340 }
   windowDouble.dispatch('resize')
-  check('a window resize closes it too', !sub.hasAttribute('data-sshwsp-float-open'))
+  check('a window resize keeps it open and re-places it too (top 640 + 4 - 150)',
+    sub.hasAttribute('data-sshwsp-float-open') &&
+      sub.style.left === '406px' && sub.style.top === '494px' && sub.style.top !== topBeforeScroll,
+    JSON.stringify({ left: sub.style.left, top: sub.style.top }))
+
+  menu.remove()
+  await flush()
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n[submenu: hidden hover safety zone across the 10px visual gap]')
+
+{
+  // The card keeps a 10px VISUAL gap from its entry row (left = row.right + 10)
+  // and every pixel of that gap belongs to the core menu but to neither of our
+  // nodes, so a pointer crossing it used to be read as "left the block" (and as
+  // "hovered a sibling row" by the menu-level mouseover). The close judgement
+  // now uses a HIDDEN 18px zone — 10px gap + 8px slack — that only affects hit
+  // testing: no CSS size, no wider hover bridge, the visual gap is untouched.
+  check('the hidden margin is 18px (10px visual gap + 8px slack)',
+    floating.SUBMENU_SAFE_MARGIN === 18, String(floating.SUBMENU_SAFE_MARGIN))
+  check('the visual gap itself is still exactly 10px on both sides',
+    floatingSource.includes('left = row.right + 10') &&
+      floatingSource.includes('left = row.left - rect.width - 10'),
+    'the +10 / -10 placement was changed')
+  const bridgeRule = /\[data-sshwsp-float-item\] \.sshwsp-fsub::before \{([^}]*)\}/.exec(source)
+  check('...and the hover bridge still spans only that 10px gap (not the slack)',
+    bridgeRule !== null && bridgeRule[1].includes('left: -10px') && bridgeRule[1].includes('width: 10px'),
+    bridgeRule === null ? 'bridge rule not found' : bridgeRule[1])
+
+  dispatch(rows['w-parent'].actions, 'click', {})
+  const { menu, viewport } = buildMenu()
+  documentDouble.body.appendChild(menu)
+  await flush()
+  const wrap = viewport.querySelector('[data-sshwsp-float-item]')
+  const sub = wrap.querySelector('[data-sshwsp-float-submenu]')
+  const holder = sub.parentNode
+  const topButton = wrap.querySelector('[role="menuitem"]')
+  // Row: x 100..196, y 300..500. Card, placed right of it: x 206..406, y 354..504.
+  holder.__rect = { top: 300, left: 100, right: 196, bottom: 500, width: 96, height: 200, x: 100, y: 300 }
+  sub.__rect = { top: 354, left: 206, right: 406, bottom: 504, width: 200, height: 150, x: 206, y: 354 }
+  const CLOSE = 'data-sshwsp-float-open'
+
+  // (e) No pointer position was ever reported: the previous behaviour must
+  // survive — "no data" is not a reason to pin the card open forever.
+  dispatch(topButton, 'click', {})
+  check('the card is open (and no pointermove has been reported yet)', sub.hasAttribute(CLOSE))
+  check('an unknown pointer position is judged as outside the zone',
+    floating.pointerInFloatingSubmenuZone(undefined, undefined, holder, sub) === false &&
+      floating.pointerInFloatingSubmenuZone(NaN, 400, holder, sub) === false &&
+      floating.pointerInFloatingSubmenuZone(201, null, holder, sub) === false &&
+      floating.pointerInFloatingSubmenuZone(201, Infinity, holder, sub) === false)
+  dispatch(holder, 'mouseleave', {})
+  await pastCloseGrace()
+  check('without a known pointer position, the delayed close still fires',
+    !sub.hasAttribute(CLOSE))
+
+  // (a) the visual placement is unchanged: left = row.right + 10.
+  dispatch(topButton, 'click', {})
+  check('the card reopened right of the row at row.right + 10',
+    sub.hasAttribute(CLOSE) && sub.style.left === '206px',
+    JSON.stringify({ open: sub.hasAttribute(CLOSE), left: sub.style.left }))
+
+  // (b) The pointer rests in the middle of the visual gap (row.right + 5):
+  // the delayed close must judge that as "still on the menu".
+  check('the middle of the gap is inside the safety zone',
+    floating.pointerInFloatingSubmenuZone(201, 400, holder, sub) === true)
+  dispatchPointerMove(201, 400)
+  dispatch(holder, 'mouseleave', {})
+  await pastCloseGrace()
+  check('a pointer resting in the 10px gap keeps the card open',
+    sub.hasAttribute(CLOSE))
+
+  // (c) The hidden slack past the gap end, and the card's 8px vertical slack.
+  check('6px past the gap end (hidden slack) is still inside',
+    floating.pointerInFloatingSubmenuZone(212, 400, holder, sub) === true)
+  dispatchPointerMove(212, 400)
+  dispatch(holder, 'mouseleave', {})
+  await pastCloseGrace()
+  check('...and a pointer there keeps the card open too', sub.hasAttribute(CLOSE))
+
+  check('the card\'s 8px vertical slack is part of the zone (and 14px above is not)',
+    floating.pointerInFloatingSubmenuZone(300, 348, holder, sub) === true &&
+      floating.pointerInFloatingSubmenuZone(300, 340, holder, sub) === false)
+  dispatchPointerMove(300, 348)
+  dispatch(holder, 'mouseleave', {})
+  await pastCloseGrace()
+  check('...and a pointer just above the card keeps it open', sub.hasAttribute(CLOSE))
+
+  // (d) Outside the zone: the pointermove itself arms the close, and the
+  // deadline closes because the pointer is not inside any grown rect.
+  check('a point beyond the zone is judged as outside',
+    floating.pointerInFloatingSubmenuZone(246, 700, holder, sub) === false)
+  dispatchPointerMove(246, 700)
+  await pastCloseGrace()
+  check('a pointer outside the zone closes the card when the grace period expires',
+    !sub.hasAttribute(CLOSE))
+
+  // ...and the same verdict on the mouseleave path.
+  dispatch(topButton, 'click', {})
+  check('the card reopened', sub.hasAttribute(CLOSE))
+  dispatch(holder, 'mouseleave', {})
+  await pastCloseGrace()
+  check('...a pointer-leave with the pointer outside the zone still closes it',
+    !sub.hasAttribute(CLOSE))
+
+  // (f) The menu-level mouseover keeps "hover another row closes it", but a
+  // pointer inside the safety zone is not a sibling-row hover.
+  const otherRow = menu.querySelector('[role="menuitem"]')
+  dispatch(topButton, 'click', {})
+  check('the card is open before the sibling hover', sub.hasAttribute(CLOSE))
+  dispatch(otherRow, 'mouseover', { clientX: 201, clientY: 400 })
+  check('a sibling mouseover at a point inside the safety zone does not close it',
+    sub.hasAttribute(CLOSE))
+  dispatch(otherRow, 'mouseover', { clientX: 246, clientY: 700 })
+  check('a sibling mouseover outside the zone closes it immediately (core parity)',
+    !sub.hasAttribute(CLOSE))
 
   menu.remove()
   await flush()
@@ -910,10 +1054,40 @@ console.log('\n[exit row removed, pointer-leave auto close]')
   const leaveStart = floatingSource.indexOf('const onHolderMouseLeave = () => {')
   const enterStart = floatingSource.indexOf('const onHolderMouseEnter = () => {')
   const leaveBody = leaveStart < 0 || enterStart < 0 ? '' : floatingSource.slice(leaveStart, enterStart)
-  check('leaving arms a delayed close (setTimeout before closeFloatingSubmenu)',
-    leaveBody.includes('setTimeout') &&
-      leaveBody.indexOf('setTimeout') < leaveBody.indexOf('closeFloatingSubmenu()'),
+  check('leaving goes through the one shared close scheduler',
+    leaveBody.includes('scheduleSubmenuClose()') && !leaveBody.includes('setTimeout'),
     leaveBody)
+  // The scheduler is the only place that arms the delayed close, and its
+  // deadline judges the CURRENT pointer position against the hidden zone
+  // before it closes anything (behaviourally driven in the safety-zone section).
+  const schedStart = floatingSource.indexOf('const scheduleSubmenuClose = () => {')
+  const schedEnd = floatingSource.indexOf('const onHolderMouseEnter = () => {', schedStart)
+  const schedBody = schedStart < 0 || schedEnd < 0 ? '' : floatingSource.slice(schedStart, schedEnd)
+  check('the scheduler arms a delayed close (setTimeout before any close)',
+    schedBody.includes('setTimeout') &&
+      schedBody.indexOf('setTimeout') < schedBody.indexOf('closeFloatingSubmenu()'),
+    schedBody.slice(0, 300))
+  check('...and the deadline checks the hidden zone before closing',
+    schedBody.includes('pointerInFloatingSubmenuZone(lastPointer.x, lastPointer.y, open.holder, open.sub)') &&
+      schedBody.indexOf('pointerInFloatingSubmenuZone') < schedBody.lastIndexOf('closeFloatingSubmenu()'),
+    schedBody.slice(0, 400))
+  check('...and returns without re-arming when the pointer is still inside it',
+    /pointerInFloatingSubmenuZone\([^)]*\)\) return/.test(schedBody), schedBody.slice(0, 400))
+  check('the pointermove tracker cancels inside the zone and re-arms outside it',
+    schedBody.includes('const onAnyPointerMove = (event) => {') &&
+      schedBody.includes('if (pointerInFloatingSubmenuZone(x, y, floatingSubmenu.holder, floatingSubmenu.sub)) clearLeaveTimer()') &&
+      schedBody.includes('else scheduleSubmenuClose()'),
+    schedBody.slice(schedBody.indexOf('const onAnyPointerMove'), schedBody.indexOf('const onAnyPointerMove') + 500))
+  check('the tracker is registered capture + passive and removed on dispose',
+    floatingSource.includes("document.addEventListener('pointermove', onAnyPointerMove, { capture: true, passive: true })") &&
+      floatingSource.includes("document.removeEventListener('pointermove', onAnyPointerMove, { capture: true })"))
+  const scrollStart = floatingSource.indexOf('const onAnyScroll = () => {')
+  const resizeEnd = floatingSource.indexOf('const onHolderMouseEnter = () => {', scrollStart)
+  const scrollResizeBody = scrollStart < 0 || resizeEnd < 0 ? '' : floatingSource.slice(scrollStart, resizeEnd)
+  check('scroll and resize re-place the open card instead of closing it',
+    scrollResizeBody.includes('positionFloatingSubmenu(floatingSubmenu.holder, floatingSubmenu.sub)') &&
+      !scrollResizeBody.includes('closeFloatingSubmenu()'),
+    scrollResizeBody)
   const teardownStart = floatingSource.indexOf('const onHolderMouseEnter = () => {')
   const teardownEnd = floatingSource.indexOf('const teardownInjection = () => {')
   const enterBody = teardownStart < 0 || teardownEnd < 0 ? '' : floatingSource.slice(teardownStart, teardownEnd)
@@ -939,7 +1113,10 @@ console.log('\n[entry cache: boot hydration, flicker-free repaint, one request p
 {
   // Retire the original instance first, so the fresh client below is the only
   // observer: its capture / MutationObserver would race the new injection.
+  const pointerMovesBefore = documentDouble.listenersFor('pointermove').length
   menuDispose()
+  check('the document pointermove tracker was live before the dispose',
+    pointerMovesBefore === 1, String(pointerMovesBefore))
   check('disposing the menu also removes its window scroll/resize drift guards',
     windowDouble.listenersFor('scroll').length === 0 &&
       windowDouble.listenersFor('resize').length === 0,
@@ -947,6 +1124,9 @@ console.log('\n[entry cache: boot hydration, flicker-free repaint, one request p
       scroll: windowDouble.listenersFor('scroll').length,
       resize: windowDouble.listenersFor('resize').length,
     }))
+  check('...and the pointermove tracker is removed with it',
+    documentDouble.listenersFor('pointermove').length === 0,
+    String(documentDouble.listenersFor('pointermove').length))
 
   // Seed the cache the way a successful refresh would have left it, then let a
   // fresh client instance evaluate: its boot hydration must pick this up and
