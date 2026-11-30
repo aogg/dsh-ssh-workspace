@@ -9,7 +9,15 @@
  * - an upload publishes by rename, so the destination only ever holds the old
  *   content or the complete new content;
  * - a failed upload removes its staging file and leaves the destination alone;
- * - a download reports progress per chunk and lands the full byte sequence.
+ * - a download reports progress per chunk and lands the full byte sequence;
+ * - the two transfer deadlines bound the wait: {@link fakeSftp} grows a
+ *   `hangOn` option (an SFTP op that never answers — the dead-link shape,
+ *   where the SFTP promise used to park forever) and a `delayMs` option (an
+ *   op that answers slowly), so a stalled transfer fails with the alias, the
+ *   remote path and the copied bytes in its message and still cleans its
+ *   staging file; a slow-but-alive transfer trips the TOTAL ceiling rather
+ *   than the stall; junk deadline values fail loudly instead of silently
+ *   defaulting; and the tool passes both deadlines through.
  *
  * Run: node tests/transfer-smoke.mjs
  */
@@ -31,7 +39,7 @@ if (!coreRoot) {
 process.env.DSH_PEER_ROOT = [coreRoot, process.env.DSH_PEER_ROOT].filter(Boolean).join(path.delimiter)
 
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const { transferFile, uploadTree } = await import(pathToFileURL(path.join(pluginRoot, 'lib/transfer.js')).href)
+const { transferFile, uploadTree, DEFAULT_STALL_TIMEOUT_MS, DEFAULT_TRANSFER_TIMEOUT_MS } = await import(pathToFileURL(path.join(pluginRoot, 'lib/transfer.js')).href)
 
 let passed = 0
 let failures = 0
@@ -58,6 +66,21 @@ function fakeSftp (options = {}) {
   const files = new Map(options.files ?? [])
   const state = { writes: 0, renamed: [], unlinked: [] }
   const failAfter = options.failAfter ?? Number.POSITIVE_INFINITY
+  // `hangOn` names an SFTP op that NEVER answers its callback — the dead-link
+  // shape the transfer deadlines exist for (a parked promise that used to hang
+  // the whole tool call). `delayMs` makes every op answer slowly instead, the
+  // alive-but-slow shape that must trip the TOTAL ceiling and not the stall.
+  const hangOn = options.hangOn ?? ''
+  // With `readsBeforeHang`, the first N reads answer normally and the NEXT
+  // read hangs — the "partial progress then the link dies" shape, so the
+  // failure can be checked against an honest non-zero byte count.
+  const readsBeforeHang = options.readsBeforeHang ?? 0
+  let reads = 0
+  const delayMs = options.delayMs ?? 0
+  const answer = (callback, ...rest) => {
+    if (delayMs > 0) setTimeout(() => callback(...rest), delayMs)
+    else callback(...rest)
+  }
   const handles = new Map()
   let nextHandle = 1
   // `mkdir` marks a path as a directory; `stat` reports the marker, so the
@@ -134,6 +157,7 @@ function fakeSftp (options = {}) {
     },
     write (handle, buffer, offset, length, position, callback) {
       if (typeof callback !== 'function') return
+      if (hangOn === 'write') return // never answers
       state.writes += 1
       if (state.writes > failAfter) { callback(Object.assign(new Error('write refused'), { code: 4 })); return }
       const current = files.get(handle.target) ?? Buffer.alloc(0)
@@ -143,10 +167,12 @@ function fakeSftp (options = {}) {
       current.copy(next, 0)
       slice.copy(next, at)
       files.set(handle.target, next)
-      callback(null)
+      answer(callback, null)
     },
-    close (handle, callback) { handles.delete(handle.id); callback(null) },
+    close (handle, callback) { handles.delete(handle.id); answer(callback, null) },
     read (handle, buffer, offset, length, position, callback) {
+      if (hangOn === 'read' && reads >= readsBeforeHang) return // never answers — the parked-promise shape
+      reads += 1
       const current = files.get(handle.target) ?? Buffer.alloc(0)
       const at = position ?? 0
       const slice = current.subarray(at, at + length)
@@ -154,7 +180,7 @@ function fakeSftp (options = {}) {
       // receives as a plain Uint8Array; set() works on both shapes.
       if (typeof buffer.set === 'function') buffer.set(slice, offset)
       else slice.copy(buffer, offset)
-      callback(null, slice.length, buffer)
+      answer(callback, null, slice.length, buffer)
     },
     readdir (target, callback) { callback(null, []) },
     rename (from, to, callback) {
@@ -527,6 +553,156 @@ try {
       { agent: { session: { id: 's1' } } },
     )
     check('read-only still allows a download', downloadResult.ok === true, JSON.stringify(downloadResult))
+  }
+
+  // --- the two transfer deadlines bound the wait ---------------------------
+  //
+  // A dead link does NOT fail SFTP promises — measured on a real host, a
+  // download parked forever on a read after 5 MB had moved. Every awaited
+  // SFTP step therefore races a stall window (no response at all) and a total
+  // ceiling, the failure names alias + path + copied bytes + which deadline,
+  // and the cleanup still runs (and is itself bounded).
+  {
+    const { readdir } = await import('node:fs/promises')
+
+    // Stall on a download read (the FIRST chunk lands, the second read hangs):
+    // the message names everything a user needs to diagnose it, and the local
+    // staging file is gone.
+    {
+      const { sftp } = fakeSftp({
+        dirs: ['/srv', '/srv/app'],
+        files: [['/srv/app/stuck.bin', new Uint8Array(Buffer.alloc(300 * 1024, 0x78))]],
+        hangOn: 'read',
+        readsBeforeHang: 1,
+      })
+      let error
+      try {
+        await transferFile(fakeEngine(sftp), {
+          alias: 'win',
+          direction: 'download',
+          localPath: path.join(scratch, 'stuck.bin'),
+          remotePath: '/srv/app/stuck.bin',
+          stallTimeoutMs: 80,
+        })
+      } catch (caught) { error = caught }
+      check('a stalled download fails with the stall message', error?.code === 'DSH_TRANSFER_STALLED', String(error))
+      check('the stall message names the alias, the path and the copied bytes',
+        /transfer stalled: no progress for \d+s on "win" \/srv\/app\/stuck\.bin \(copied \d+ bytes\)/u.test(error?.message ?? ''), String(error?.message))
+      check('the stalled download reports honest partial progress',
+        /\(copied 262144 bytes\)/u.test(error?.message ?? ''), String(error?.message))
+      const left = (await readdir(scratch)).filter(name => name.includes('.dsh-down-'))
+      check('the stalled download removed its local staging file', left.length === 0, JSON.stringify(left))
+    }
+
+    // Stall on an upload write: the remote staging file is unlinked, the
+    // destination keeps its previous content.
+    {
+      const source = path.join(scratch, 'slow-source.bin')
+      await writeFile(source, Buffer.alloc(300 * 1024, 0x7a))
+      const { sftp, files, state } = fakeSftp({ dirs: ['/srv', '/srv/app'], files: [['/srv/app/there.bin', new Uint8Array(Buffer.from('keep'))]], hangOn: 'write' })
+      let error
+      try {
+        await transferFile(fakeEngine(sftp), {
+          alias: 'win',
+          direction: 'upload',
+          localPath: source,
+          remotePath: '/srv/app/there.bin',
+          stallTimeoutMs: 80,
+        })
+      } catch (caught) { error = caught }
+      check('a stalled upload fails with the stall message', error?.code === 'DSH_TRANSFER_STALLED', String(error))
+      check('the stalled upload never renamed onto the destination', state.renamed.length === 0, JSON.stringify(state.renamed))
+      check('the stalled upload unlinked its remote staging file',
+        state.unlinked.some(target => target.startsWith('/srv/app/there.bin.dsh-up-')), JSON.stringify(state.unlinked))
+      check('the stalled upload left the destination content alone',
+        Buffer.from(files.get('/srv/app/there.bin') ?? Buffer.alloc(0)).toString() === 'keep')
+    }
+
+    // Alive but slow: every read answers, just late — the TOTAL ceiling fires
+    // (not the stall), proving the two deadlines are independent.
+    {
+      const { sftp } = fakeSftp({
+        dirs: ['/srv', '/srv/app'],
+        files: [['/srv/app/crawl.bin', new Uint8Array(Buffer.alloc(300 * 1024, 0x78))]],
+        delayMs: 70,
+      })
+      let error
+      try {
+        await transferFile(fakeEngine(sftp), {
+          alias: 'win',
+          direction: 'download',
+          localPath: path.join(scratch, 'crawl.bin'),
+          remotePath: '/srv/app/crawl.bin',
+          stallTimeoutMs: 60_000,
+          timeoutMs: 90,
+        })
+      } catch (caught) { error = caught }
+      check('a slow transfer trips the TOTAL ceiling, not the stall', error?.code === 'DSH_TRANSFER_TIMEOUT', `${error?.code} ${String(error)}`)
+      check('the ceiling message names the deadline, alias and path',
+        /transfer timed out: exceeded the 0s ceiling .*"win" \/srv\/app\/crawl\.bin \(copied \d+ bytes\)/u.test(error?.message ?? ''), String(error?.message))
+    }
+
+    // The same defaults a caller must be able to rely on.
+    check('the default stall window is 30s', DEFAULT_STALL_TIMEOUT_MS === 30_000, String(DEFAULT_STALL_TIMEOUT_MS))
+    check('the default total ceiling is 10 minutes', DEFAULT_TRANSFER_TIMEOUT_MS === 10 * 60_000, String(DEFAULT_TRANSFER_TIMEOUT_MS))
+
+    // Junk deadline values fail loudly: a silently-ignored ceiling would
+    // re-create exactly the infinite wait the caller was trying to bound.
+    {
+      const { sftp } = fakeSftp({ dirs: ['/srv', '/srv/app'], files: [['/srv/app/x.txt', new Uint8Array(Buffer.from('x'))]] })
+      let error
+      try {
+        await transferFile(fakeEngine(sftp), {
+          alias: 'test', direction: 'download',
+          localPath: path.join(scratch, 'x.txt'), remotePath: '/srv/app/x.txt',
+          timeoutMs: 'abc',
+        })
+      } catch (caught) { error = caught }
+      check('a non-numeric ceiling is refused, not ignored',
+        /timeoutMs must be a positive number/u.test(error?.message ?? ''), String(error))
+      let negative
+      try {
+        await transferFile(fakeEngine(sftp), {
+          alias: 'test', direction: 'download',
+          localPath: path.join(scratch, 'x.txt'), remotePath: '/srv/app/x.txt',
+          stallTimeoutMs: -5,
+        })
+      } catch (caught) { negative = caught }
+      check('a non-positive stall window is refused',
+        /stallTimeoutMs must be a positive number/u.test(negative?.message ?? ''), String(negative))
+    }
+
+    // Explicit, sane deadlines do not disturb a healthy transfer.
+    {
+      const source = path.join(scratch, 'quick.bin')
+      await writeFile(source, Buffer.from('quick'))
+      const { sftp } = fakeSftp({ dirs: ['/srv', '/srv/app'] })
+      const result = await transferFile(fakeEngine(sftp), {
+        alias: 'test', direction: 'upload',
+        localPath: source, remotePath: '/srv/app/quick.bin',
+        stallTimeoutMs: 5_000, timeoutMs: 30_000,
+      })
+      check('explicit deadlines still complete a healthy upload', result.bytes === 5, JSON.stringify(result))
+    }
+
+    // The tool passes both deadlines through: a hanging write with a tiny
+    // stall window answers as a tool error (ok:false) that names the stall.
+    {
+      const { workspaceTools } = await import(pathToFileURL(path.join(pluginRoot, 'lib/tools.js')).href)
+      const source = path.join(scratch, 'tree', 'a.txt')
+      const { sftp } = fakeSftp({ dirs: ['/srv', '/srv/app'], hangOn: 'write' })
+      const ctx = {
+        get: (name) => (name === 'sandboxPolicy' ? { resolve: () => ({ mode: 'danger-full-access', workspaceRoot: 'ssh://test/srv/app' }) } : undefined),
+      }
+      const tool = workspaceTools(ctx, { ...fakeEngine(sftp), assertNotDisabled () {} }, { roots: new Set(['ssh://test/srv/app']) }, undefined, undefined)
+        .find(toolEntry => toolEntry.name === 'ssh_workspace_transfer')
+      const result = await tool.execute(
+        { alias: 'test', direction: 'upload', localPath: source, remotePath: '/srv/app/up.txt', stallTimeoutMs: 80 },
+        { agent: { session: { id: 's1' } } },
+      )
+      check('the tool surfaces a stall as ok:false with the deadline message',
+        result.ok === false && /transfer stalled/u.test(result.error ?? ''), JSON.stringify(result))
+    }
   }
 } finally {
   await rm(scratch, { recursive: true, force: true })
