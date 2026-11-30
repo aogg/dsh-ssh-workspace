@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "name": "bash",
+  "platform": "win",
+  "arch": "x64",
+  "upstream": "niubash",
+  "upstreamUrl": "https://github.com/unixwin/niubash",
+  "releaseTag": "v1.5.0",
+  "version": "1.5.0",
+  "assetFile": "niubash-v1.5.0-win-x64.tar.gz",
+  "url": "https://github.com/unixwin/niubash/releases/download/v1.5.0/niubash-v1.5.0-win-x64.tar.gz",
+  "sha256": "da28cdc4e2e87f777ee0eae71386276f9c6a0ed135c1e2baad943acd8d349b87",
+  "bytes": 32931587,
+  "extractor": "tar.gz",
+  "prefix": "niubash-v1.5.0-win-x64/",
+  "executableRelativePath": "winuxcmd/usr/bin/bash.exe",
+  "executableSha256": "06ae67a4432b21a79838960adbdbdf5c1f08ecb54ae6da58f603cd9d2ed96ca0",
+  "stagedAt": "2026-11-12T16:10:42.196Z"
+}

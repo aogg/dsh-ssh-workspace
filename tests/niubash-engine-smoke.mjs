@@ -7,15 +7,17 @@
  *   1. **niubashCandidates** — the ordered three-level default placements
  *      (project roots, then `%USERPROFILE%`, then the legacy store root), a
  *      recorded `bashProvisioned` suppressing the whole list;
- *   2. **buildNiubashProbeScript** — one cmd sweep, `manifest.json` AND the
- *      bash executable per candidate, `@@<root>` markers only, cmd builtins
- *      exclusively; the rung-3a hit→candidate match then judges each echoed
+ *   2. **buildNiubashProbeScript** — one cmd sweep, (`manifest.json` OR the
+ *      `.provisioned.json` receipt) AND the bash executable per candidate,
+ *      `@@<root>` markers only, cmd builtins exclusively; the rung-3a
+ *      hit→candidate match then judges each echoed
  *      root by SUFFIX (`niubashPlacementOf` via `niubashCandidateOfHit`),
  *      because cmd expands `%VAR%` while PARSING the probe line — a real
  *      echo carries the CONCRETE root the `%USERPROFILE%` template candidate
  *      can never equal (999f24f) — with sibling directories
  *      (`\niubash-extra`, `\bash\<version>-old`) and unknown roots anchored
- *      out;
+ *      out; a receipt-only tree (manifest lost, bash.exe + receipt present)
+ *      is discoverable, which is the whole point of the OR;
  *   3. **the engine's presence cache** — `noteNiubashPresence` /
  *      `niubashPresenceOf` is the synchronous fact the injection gate reads;
  *      the project-placement bases come from the filesystem router's roots
@@ -181,12 +183,15 @@ console.log('\n[buildNiubashProbeScript: one cmd sweep, markers only]')
   const candidates = niubashCandidates(undefined, ['D:\\repo'])
   const script = buildNiubashProbeScript(candidates)
   const exeRelative = resolvePayloadPin().executableRelativePath.replaceAll('/', '\\')
-  check('every candidate checks its manifest AND its bash executable, then echoes the root',
+  check('every candidate checks (manifest OR the receipt) AND its bash executable, then echoes the root',
     candidates.every(candidate => script.includes(
       `if exist "${candidate.root}\\manifest.json" if exist "${candidate.root}\\${exeRelative}" echo @@${candidate.root}`,
+    ) && script.includes(
+      `if exist "${candidate.root}\\.provisioned.json" if exist "${candidate.root}\\${exeRelative}" echo @@${candidate.root}`,
     )), script)
-  check('the sweeps are joined with cmd & in candidate order',
-    script.split(' & ').length === candidates.length, script)
+  check('each candidate emits exactly two clauses (manifest / receipt), joined with cmd & in candidate order',
+    script.split(' & ').length === candidates.length * 2
+    && script.indexOf('manifest.json') < script.indexOf('.provisioned.json'), script)
   check('the probe EXECUTES nothing (if exist / echo only — the cmd red line)',
     !/where |dir |type |bash --/u.test(script), script)
   check('the executable relative path rides in Windows spelling',
@@ -321,6 +326,31 @@ const BASH_VERSION = 'GNU bash, version 5.2.26(1)-release (x86_64-pc-msys)\r\n'
     && calls.every(call => !call.command.includes('C:\\Users\\ao\\tools')),
     JSON.stringify(calls.map(call => call.command)))
   check('the unknown root is neither cached nor returned', presence.length === 0 && bash === undefined, JSON.stringify({ presence, bash }))
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n[rung 3a with a receipt-only tree: the OR keeps a manifest-less deployment discoverable]')
+
+{
+  // 部署副本缺清单（git 检出没有暂存 manifest、旧版本部署没写清单）而
+  // `.provisioned.json` 回执在：探测脚本从回执子句命中同一个 @@ 标记，
+  // 解析、验证、presence 写入的路径与清单命中完全一致——后续的
+  // `--version` 实测照旧把关，放宽的只是存在性判据。
+  const exeRelative = resolvePayloadPin().executableRelativePath.replaceAll('/', '\\')
+  const { engine, calls, presence } = probeEngine([
+    { stdout: `@@${CONCRETE_USER_ROOT}\r\n` },
+    { stdout: BASH_VERSION },
+  ])
+  const bash = await resolveWinBash(engine, 'w', { entry: {} })
+  check('the sweep still carries BOTH marker clauses (manifest first, receipt second)',
+    calls[0].command.includes(`if exist "${NIUBASH_USER_ROOT}\\manifest.json"`)
+    && calls[0].command.includes(`if exist "${NIUBASH_USER_ROOT}\\.provisioned.json"`)
+    && calls[0].command.indexOf('manifest.json') < calls[0].command.indexOf('.provisioned.json'),
+    calls[0].command)
+  check('a receipt-only tree verifies and answers as detected (the record-loss case is recovered)',
+    bash?.source === 'detected' && bash.path === `${CONCRETE_USER_ROOT}\\${exeRelative}`, JSON.stringify(bash))
+  check('the receipt-only discovery still lands in the presence cache (no trust shortcut)',
+    presence.length === 1 && presence[0].info.root === CONCRETE_USER_ROOT, JSON.stringify(presence))
 }
 
 // ---------------------------------------------------------------------------

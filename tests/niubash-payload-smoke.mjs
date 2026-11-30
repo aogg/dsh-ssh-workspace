@@ -19,7 +19,13 @@
  *   3. **placement** — `niubashRootFor` spells the three-level convention
  *      (`project` / `user` / `custom`), `installRoot`/`placement` ride the
  *      provision call to the tree root the receipt names, and the receipt
- *      carries `placement`/`releaseTag` for the record.
+ *      carries `placement`/`releaseTag` for the record;
+ *   4. **synthesizedManifestOf** — a deployment without a staged manifest (a
+ *      bare / git checkout) synthesizes its tree manifest from the pin with
+ *      the staged manifest's exact field set, the synthesized manifest
+ *      round-trips through the strict pack-time validator to a pin equal to
+ *      the bundled constant, and the COMMITTED runtime manifest (the
+ *      .gitignore exception) describes the bundled pin's bytes.
  *
  * Everything runs OFFLINE: the staged manifest lives in a sandbox copy of
  * `lib/` (so the repo's own `runtime/` is never touched), the archive is a
@@ -199,6 +205,47 @@ for (const [label, raw] of BAD_MANIFESTS) {
 }
 clearStaged()
 resetPayloadResolution()
+
+// ---------------------------------------------------------------------------
+console.log('\n[synthesizedManifestOf: a tree without a staged manifest still gets one]')
+
+{
+  const { synthesizedManifestOf } = payload
+  const synthesized = synthesizedManifestOf(BASH_PAYLOAD_PIN)
+  // 与 runtime/niubash/manifest.json 实际文件的字段名与顺序一致（stagedAt 收尾）。
+  check('the synthesized manifest carries the staged manifest\'s exact field set, in order',
+    JSON.stringify(Object.keys(synthesized))
+      === JSON.stringify(Object.keys(fixtureManifest())), JSON.stringify(Object.keys(synthesized)))
+  check('every payload field mirrors the pin it was synthesized from',
+    ['name', 'platform', 'arch', 'upstream', 'upstreamUrl', 'releaseTag', 'version', 'assetFile', 'url', 'sha256', 'bytes', 'extractor', 'prefix', 'executableRelativePath', 'executableSha256']
+      .every(field => synthesized[field] === BASH_PAYLOAD_PIN[field]), JSON.stringify(synthesized))
+  check('schemaVersion is 1 and stagedAt is an ISO timestamp (the synthesis time)',
+    synthesized.schemaVersion === 1 && !Number.isNaN(Date.parse(synthesized.stagedAt)), JSON.stringify(synthesized.stagedAt))
+
+  // Round-trip: the synthesized manifest must pass the pack-time validator and
+  // derive a pin IDENTICAL to the bundled constant — that is the whole point
+  // of synthesizing instead of skipping.
+  mkdirSync(runtimeDir, { recursive: true })
+  writeFileSync(path.join(runtimeDir, 'manifest.json'), `${JSON.stringify(synthesized, null, 2)}\n`)
+  resetPayloadResolution()
+  const validated = readPayloadManifest()
+  const pin = resolvePayloadPin()
+  check('the synthesized manifest validates through the strict pack-time reader', validated !== undefined, JSON.stringify(validated)?.slice(0, 80))
+  check('the pin derived from the synthesized manifest equals the bundled pin, field for field',
+    JSON.stringify({ ...pin }) === JSON.stringify({ ...BASH_PAYLOAD_PIN }), JSON.stringify({ pin, bundled: BASH_PAYLOAD_PIN }))
+  clearStaged()
+  resetPayloadResolution()
+
+  // The repo now COMMITS its manifest (the .gitignore exception): a git
+  // checkout must describe exactly the bytes the bundled pin names, or the
+  // staged archive would digest-fail against its own manifest.
+  const committed = JSON.parse(readFileSync(path.join(pluginRoot, 'runtime', 'niubash', 'manifest.json'), 'utf8'))
+  check('the committed runtime manifest describes the bundled pin\'s bytes (checkout = provisionable)',
+    ['name', 'platform', 'arch', 'upstream', 'upstreamUrl', 'releaseTag', 'version', 'assetFile', 'url', 'sha256', 'bytes', 'extractor', 'prefix', 'executableRelativePath', 'executableSha256']
+      .every(field => committed[field] === BASH_PAYLOAD_PIN[field])
+    && committed.schemaVersion === 1 && typeof committed.stagedAt === 'string',
+    JSON.stringify({ committed: committed.version, sha: committed.sha256?.slice(0, 12) }))
+}
 
 // ---------------------------------------------------------------------------
 console.log('\n[a staged archive that fails its manifest check is not a source]')

@@ -4,9 +4,16 @@ node_modules/
 # 打包产物
 *.tgz
 
-# prepack 暂存的 niubash 载荷（33MB 级归档 + 生成的 manifest.json）：
-# 构建产物不入库，打包时由 scripts/stage-niubash.mjs 现场生成
-runtime/
+# prepack 暂存的 niubash 载荷（33MB 级归档）：构建产物不入库，
+# 打包时由 scripts/stage-niubash.mjs 现场生成。
+# 例外：清单文件（manifest.json）必须入库。git 检出的部署副本天生没有
+# 暂存归档，此前连清单也没有——部署出的树缺清单，探测判据的一半失效，
+# 主机记录丢失后无法重新发现已部署的树。git 规则是「父目录被整体排除后
+# 不能再放行其中的文件」，所以这里用目录通配而不是 `runtime/` 整体排除：
+runtime/*
+!runtime/niubash/
+runtime/niubash/*
+!runtime/niubash/manifest.json
 
 # 仅本地使用的开发 / 测试脚本，不入库
 plugin-boot-test.mjs
