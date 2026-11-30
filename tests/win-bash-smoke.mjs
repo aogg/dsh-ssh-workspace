@@ -55,7 +55,7 @@ function check (label, ok, detail) {
   }
 }
 
-const { buildBashProbeScript, parseBashProbeOutput, verifyBashExecutable, resolveWinBash, bashCwdOf, bashLaunchPrefix, isWslBashPath, WIN_BASH_VERIFY_LIMIT } = await import(new URL(`${pluginRoot}lib/win-bash.js`, import.meta.url).href)
+const { buildBashProbeScript, parseBashProbeOutput, verifyBashExecutable, verifyBashOutcome, resolveWinBash, bashCwdOf, bashLaunchPrefix, isWslBashPath, WIN_BASH_VERIFY_LIMIT, BASH_VERIFY_FAILURE_KEEP } = await import(new URL(`${pluginRoot}lib/win-bash.js`, import.meta.url).href)
 const { KINDS } = await import(new URL(`${pluginRoot}lib/diagnostics.js`, import.meta.url).href)
 const { normalizeHostBashPath, normalizeBashProvisioned, HostConfigStore } = await import(new URL(`${pluginRoot}lib/store.js`, import.meta.url).href)
 
@@ -178,8 +178,10 @@ function outcomeOf (stdout, extra = {}) {
 function engineDouble (steps) {
   const calls = []
   const diagnostics = []
+  const verifyNotes = []
   const engine = {
     diagnostics: { record: (kind, message, meta) => { diagnostics.push({ kind, message, meta }) } },
+    noteBashVerify (alias, summary) { verifyNotes.push({ alias, summary }) },
     async exec (_alias, command, options) {
       calls.push({ command, options })
       const step = steps.shift()
@@ -187,7 +189,7 @@ function engineDouble (steps) {
       return outcomeOf(step.stdout ?? '', step)
     },
   }
-  return { engine, calls, diagnostics }
+  return { engine, calls, diagnostics, verifyNotes }
 }
 
 {
@@ -218,6 +220,47 @@ function engineDouble (steps) {
     await verifyBashExecutable(engine, 'w', 'C:\\missing\\bash.exe') === undefined)
   check('success alone is not proof — the output must name bash',
     await verifyBashExecutable(engine, 'w', 'C:\\mystery\\bash.exe') === undefined)
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n[verifyBashOutcome: the failure detail a bare undefined used to swallow]')
+
+{
+  const { engine } = engineDouble([{ stdout: 'GNU bash, version 5.2.26(1)-release\r\n' }])
+  const outcome = await verifyBashOutcome(engine, 'w', 'C:\\Git\\bin\\bash.exe')
+  check('a hit answers ok with the version and its wall time',
+    outcome.ok === true && outcome.version.startsWith('GNU bash') && Number.isFinite(outcome.durationMs), JSON.stringify(outcome))
+}
+
+{
+  const { engine } = engineDouble([{ stdout: '', success: false, exitCode: 1, stderr: 'permission denied\r\n' }])
+  const outcome = await verifyBashOutcome(engine, 'w', 'C:\\dead\\bash.exe')
+  check('a failure carries the exit code, the stderr tail, the wall time and no hit',
+    outcome.ok === false && outcome.exitCode === 1 && outcome.stderrTail === 'permission denied'
+    && Number.isFinite(outcome.durationMs) && outcome.timedOut === false, JSON.stringify(outcome))
+}
+
+{
+  const { engine } = engineDouble([{ stdout: '', success: false, exitCode: null, timedOut: true, stderr: '' }])
+  const outcome = await verifyBashOutcome(engine, 'w', 'C:\\hang\\bash.exe')
+  check('an exec timeout flags the failure record (timedOut), not a fake exit code',
+    outcome.ok === false && outcome.timedOut === true && outcome.exitCode === null, JSON.stringify(outcome))
+}
+
+{
+  const long = 'x'.repeat(300) + 'the-actual-complaint'
+  const { engine } = engineDouble([{ stdout: '', success: false, exitCode: 2, stderr: long }])
+  const outcome = await verifyBashOutcome(engine, 'w', 'C:\\loud\\bash.exe')
+  check('the stderr tail keeps the END of the output, capped at 200 chars',
+    outcome.ok === false && outcome.stderrTail.length === 200 && outcome.stderrTail.endsWith('the-actual-complaint'),
+    `len=${outcome.stderrTail?.length}`)
+}
+
+{
+  const { engine } = engineDouble([{ stdout: 'generated-by-something-else v2\r\n', success: true, exitCode: 0 }])
+  const outcome = await verifyBashOutcome(engine, 'w', 'C:\\impostor\\bash.exe')
+  check('output that names no bash is a failure even at exit 0 (the impostor guard)',
+    outcome.ok === false && outcome.exitCode === 0, JSON.stringify(outcome))
 }
 
 // ---------------------------------------------------------------------------
@@ -293,6 +336,61 @@ const BASH_VERSION = { stdout: 'GNU bash, version 5.2.26(1)-release\r\n' }
     && calls.at(-1).command === `"C:\\cand\\${WIN_BASH_VERIFY_LIMIT - 1}\\bash.exe" --version`,
     JSON.stringify(calls.map(call => call.command)))
   check('WIN_BASH_VERIFY_LIMIT is 4', WIN_BASH_VERIFY_LIMIT === 4, String(WIN_BASH_VERIFY_LIMIT))
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n[resolveWinBash lastVerify: every attempt recorded, the summary reported]')
+
+{
+  // Rung degrade with the recorded trail: the stale pin's failure lands in
+  // the summary AND the degrade diagnostic now names WHY (exit + tail).
+  const { engine, diagnostics, verifyNotes } = engineDouble([
+    { stdout: '', success: false, exitCode: 126, stderr: 'cannot execute binary file' }, // the stale pin fails
+    BASH_VERSION, // the provisioned copy answers
+  ])
+  const bash = await resolveWinBash(engine, 'w', { entry: { bashPath: PINNED, bashProvisioned: provisionedOf() } })
+  check('the degrade diagnostic carries the failure phrase (exit code + stderr tail)',
+    diagnostics.length === 1 && diagnostics[0].kind === KINDS.degraded
+    && diagnostics[0].message.includes(PINNED) && diagnostics[0].message.includes('exit 126')
+    && diagnostics[0].message.includes('cannot execute binary file'), JSON.stringify(diagnostics))
+  check('the winning bash rides its verify summary (hit + tried + the failure)',
+    bash?.verify?.ran === true && bash.verify.hit?.source === 'provisioned'
+    && bash.verify.tried?.length === 2 && bash.verify.tried[0].ok === false && bash.verify.tried[1].ok === true
+    && bash.verify.failures?.length === 1 && bash.verify.failures[0].source === 'pinned', JSON.stringify(bash?.verify))
+  check('the failure record is structured: path, source, exitCode, stderrTail, timing',
+    bash.verify.failures[0].path === PINNED && bash.verify.failures[0].exitCode === 126
+    && bash.verify.failures[0].stderrTail === 'cannot execute binary file'
+    && Number.isFinite(bash.verify.failures[0].durationMs) && Number.isInteger(bash.verify.failures[0].at),
+    JSON.stringify(bash.verify.failures[0]))
+  check('the summary landed in the engine cache via noteBashVerify (both exits report)',
+    verifyNotes.length === 1 && verifyNotes[0].alias === 'w' && verifyNotes[0].summary.hit?.source === 'provisioned',
+    JSON.stringify(verifyNotes))
+}
+
+{
+  // Nothing verifies anywhere: the summary STILL reports (ran, no hit) with
+  // the failures trimmed to the last BASH_VERIFY_FAILURE_KEEP entries —
+  // exactly what the status route shows when the host fell back to cmd.
+  const sweep = Array.from({ length: WIN_BASH_VERIFY_LIMIT + 2 }, (_, index) => `@@C:\\cand\\${index}\\bash.exe`).join('\r\n')
+  const { engine, verifyNotes } = engineDouble([
+    { stdout: '', success: false, exitCode: 1 }, // pinned fails
+    { stdout: '', success: false, exitCode: 1 }, // provisioned fails
+    // (rung 3a is skipped entirely — a record names the tree)
+    { stdout: sweep, code: 0 }, // the well-known sweep: six candidates
+    ...Array.from({ length: WIN_BASH_VERIFY_LIMIT }, (_, index) => ({ stdout: '', success: false, exitCode: index + 1, stderr: `boom ${index}` })),
+  ])
+  const bash = await resolveWinBash(engine, 'w', { entry: { bashPath: PINNED, bashProvisioned: provisionedOf() } })
+  check('a host with no working bash resolves to none AND reports its last verification', bash === undefined, JSON.stringify(bash))
+  const summary = verifyNotes.at(-1)?.summary
+  check('the none-found summary says ran without a hit',
+    summary?.ran === true && summary.hit === undefined, JSON.stringify(summary))
+  check(`failures are trimmed to the last ${BASH_VERIFY_FAILURE_KEEP} (2 explicit rungs + 4 verified candidates, 6 total)`,
+    summary?.failures?.length === BASH_VERIFY_FAILURE_KEEP && summary.failures[0].path === PROVISIONED_PATH
+    && summary.failures.at(-1).path === `C:\\cand\\${WIN_BASH_VERIFY_LIMIT - 1}\\bash.exe`,
+    JSON.stringify(summary?.failures?.map(failure => failure.path)))
+  check('the tried list preserves the full attempt order beyond the trim',
+    summary?.tried?.length === 6 && summary.tried[0].source === 'pinned' && summary.tried[1].source === 'provisioned'
+    && summary.tried.slice(2).every(tryOf => tryOf.source === 'detected'), JSON.stringify(summary?.tried))
 }
 
 // ---------------------------------------------------------------------------

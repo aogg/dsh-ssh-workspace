@@ -415,6 +415,28 @@ console.log('\n[the engine presence cache and the project-placement bases]')
 }
 
 {
+  // lastVerify 缓存：与 presence 同一套内存纪律（到达时间打点、不进
+  // store schema），是 detect 工具与面板 /niubash/status 共读的事实。
+  const { store, home } = hermeticStore('bashverify')
+  const engine = new SshWorkspaceEngine({ store })
+  try {
+    check('a fresh engine has no bash verification at all', engine.bashVerifyOf('w') === undefined)
+    engine.noteBashVerify('w', { ran: true, hit: { path: 'C:\\x\\bash.exe', source: 'provisioned' }, tried: [], failures: [] })
+    const cached = engine.bashVerifyOf('w')
+    check('noteBashVerify keeps the summary and stamps its arrival time',
+      cached?.ran === true && cached?.hit?.source === 'provisioned' && Number.isInteger(cached?.at), JSON.stringify(cached))
+    engine.noteBashVerify('w', { ran: true, tried: [{ path: 'C:\\dead\\bash.exe', source: 'pinned', ok: false }], failures: [{ path: 'C:\\dead\\bash.exe', exitCode: 1, timedOut: false }] })
+    const latest = engine.bashVerifyOf('w')
+    check('the newest verification replaces the previous one per alias',
+      latest?.hit === undefined && latest?.failures?.[0]?.exitCode === 1, JSON.stringify(latest))
+    check('another alias is untouched', engine.bashVerifyOf('other') === undefined)
+  } finally {
+    engine.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+{
   // #projectRootsOf feeds rung 3a its level-1 bases: the router's served roots
   // for THIS host, flipped into Windows spelling.
   const { store, home } = hermeticStore('roots')

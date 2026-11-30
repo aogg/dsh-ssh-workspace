@@ -260,6 +260,8 @@ console.log('[GET /niubash/status: the record answers, the bare host probes]')
     && reply.body.placements?.[0]?.root === 'D:\\repo', JSON.stringify(reply.body.placements))
   check('the payload summary names the pin source (bare checkout → bundled)',
     reply.body.payload?.source === 'bundled' && reply.body.payload?.version === BASH_PAYLOAD_PIN.version, JSON.stringify(reply.body.payload))
+  check('lastVerify rides on the recorded answer too (honest ran:false — this process never probed)',
+    reply.body.lastVerify?.ran === false, JSON.stringify(reply.body.lastVerify))
   check('bad requests answer 400 (missing alias / unknown alias)',
     (await callJson(status, { method: 'GET', url: ROUTES.niubashStatus, headers: { host: 'localhost:4074' } })).status === 400
     && (await callJson(status, { method: 'GET', url: `${ROUTES.niubashStatus}?alias=nobody`, headers: { host: 'localhost:4074' } })).status === 400)
@@ -296,6 +298,12 @@ console.log('[GET /niubash/status: the record answers, the bare host probes]')
   check('the probe-proven runtime feeds the engine presence cache with the concrete root',
     engine.niubashPresenceOf('win-bare')?.source === 'probe' && engine.niubashPresenceOf('win-bare')?.placement === 'user'
     && engine.niubashPresenceOf('win-bare')?.root === CONCRETE_USER_ROOT, JSON.stringify(engine.niubashPresenceOf('win-bare')))
+  check('the probe records its own lastVerify: ran, hit, tried, no failures',
+    reply.body.lastVerify?.ran === true && reply.body.lastVerify.hit?.source === 'probe'
+    && reply.body.lastVerify.hit?.path === reply.body.probed?.path
+    && reply.body.lastVerify.tried?.length === 1 && reply.body.lastVerify.tried[0].ok === true
+    && reply.body.lastVerify.failures?.length === 0
+    && engine.bashVerifyOf('win-bare')?.ran === true, JSON.stringify(reply.body.lastVerify))
 }
 
 {

@@ -43,14 +43,24 @@ shell 的主机（钉了 `mac` / `linux`，或探测出 POSIX 登录 shell）不
 **探测（`detect`）**：解析顺序为 ①主机条目 `bashPath`（面板手填，最高优先）→
 ②已部署的载荷（`bashProvisioned`）→ ③自动探测（先扫 **Niubash 三级默认放置**
 ——该主机的项目工作区根逐个、`%USERPROFILE%\.dsh\runtimes\plugins\dsh-ssh-workspace\niubash`、
-旧部署根 `%USERPROFILE%\.dsh-ssh-workspace\bash\<版本>`，要求 `manifest.json` 与
-bash.exe 都在；再扫固定候选路径：Git for Windows 两种布局、用户级 Git、scoop
+旧部署根 `%USERPROFILE%\.dsh-ssh-workspace\bash\<版本>`，要求 (`manifest.json` 或
+部署回执 `.provisioned.json`) 与 bash.exe 都在；再扫固定候选路径：Git for Windows
+两种布局、用户级 Git、scoop
 shim、chocolatey、MSYS2 两处，外加 `where bash` 扫 PATH，**排除 WSL 的
 `System32\bash.exe` 与 Store 别名**）。每个候选都要**实际执行** `bash --version`
 验证（exit 0 且输出含 bash），文件存在不算数。返回
 `bash: { path, source: pinned|provisioned|detected, version }` 与
 `dialect`（`posix` / `cmd`）；一个都没有时 `dialect` 为 `cmd` 并提示可
 `provision`。
+
+**最近校验（`verify`）**：detect 输出还带 `verify`——本进程最近一次解析的
+实测记录：`ran`（没解析过就如实 false）、`hit`（最终命中的 source / 路径 /
+耗时）、`tried`（按序尝试过的候选及各自成败）、`failures`（最近几次失败的
+结构化明细：路径、rung 来源、退出码、stderr 末尾 ≤200 字符、耗时、是否超时）。
+此前一次验证失败只在内部变成一个 `undefined`，主机静默回落 cmd.exe 毫无痕迹；
+现在「为什么落到 cmd」可以直接读出来。面板「初始化 Niubash」弹窗的
+`/niubash/status` 回答里的 `lastVerify` 是同一份事实（内存缓存，不进主机
+库；rung2 主机记录实测失败时同步发一条 `degraded` 诊断）。
 
 **部署（`provision`）**：DSH 宿主侧取得钉版归档——来源顺序为 `payloadPath`
 本机副本 → **包内暂存归档**（打包期 `prepack` 从 GitHub 最新 release 拉取并
