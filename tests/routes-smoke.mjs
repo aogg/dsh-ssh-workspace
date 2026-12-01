@@ -1368,14 +1368,20 @@ function fakeUploadReq ({ url, host = 'localhost:4074', chunks, method = 'POST' 
   }
 }
 
-// --- /ls: the writable probe ------------------------------------------------
+// --- /ls: browsing vs. the writable probe -----------------------------------
 //
 // The listing used to decide "writable" by shelling out (`test -w <dir>`),
 // which lied on Windows hosts (cmd.exe has no `test`) and needed a remote
-// shell at all. The probe now creates a throwaway file over the very SFTP
-// channel the agent will use, and a failed create IS the verdict. Pinned
-// here: the verdict, the cleanup, the one-step 'wx' → 'w' fallback, and the
-// rule that the probe can never turn a good listing into an error.
+// shell at all. The probe that replaced it creates a throwaway file over the
+// very SFTP channel the agent will use, and a failed create IS the verdict —
+// but it costs 5–6 serial round trips, so it is no longer part of browsing:
+// `GET /ls` answers after realpath + readdir with `writable: null`, and only
+// `withWritable=1` adds the probe. Pinned here:
+//   * the default listing performs NO probe (no round trips, `writable: null`);
+//   * a misspelled flag cannot re-arm the probe on the browse path;
+//   * the opt-in answer keeps the whole verdict contract (create, cleanup,
+//     one-step 'wx' → 'w' fallback) and still never turns a good listing into
+//     an error.
 {
   const files = new Map([['/srv/data/report.txt', Buffer.from('data')]])
   const dirs = new Set(['/srv/data'])
@@ -1388,6 +1394,7 @@ function fakeUploadReq ({ url, host = 'localhost:4074', chunks, method = 'POST' 
   check('the ls route is registered', ls !== undefined)
 
   {
+    // The browse path: entries must arrive without paying for the probe.
     const { res, state } = fakeRes()
     await ls.handler(fakeReq({
       url: `${ROUTES.ls}?alias=a&path=${encodeURIComponent('/srv/data')}`,
@@ -1399,6 +1406,36 @@ function fakeUploadReq ({ url, host = 'localhost:4074', chunks, method = 'POST' 
       body.path === '/srv/data' && body.entries?.length === 1
       && body.entries[0].name === 'report.txt' && body.entries[0].type === 'file',
       state.body)
+    check('the browse path does not judge writability (null, never a "no")',
+      Object.prototype.hasOwnProperty.call(body, 'writable') && body.writable === null, state.body)
+    check('the browse path opens no handle and creates no probe file',
+      lsEngine.state.opened === 0 && lsEngine.state.unlinked.length === 0,
+      `opened=${lsEngine.state.opened} unlinked=${JSON.stringify(lsEngine.state.unlinked)}`)
+    check('the browse path never involves a remote shell', execCalls.length === 0, JSON.stringify(execCalls.length))
+  }
+
+  {
+    // A typo must leave the flag OFF: the probe is the expensive part.
+    const { res, state } = fakeRes()
+    await ls.handler(fakeReq({
+      url: `${ROUTES.ls}?alias=a&path=${encodeURIComponent('/srv/data')}&withWritable=yes-please`,
+      headers: { host: 'localhost:4074' },
+    }), res)
+    const body = JSON.parse(state.body)
+    check('an unrecognised withWritable value keeps the probe off',
+      body.writable === null && lsEngine.state.opened === 0,
+      `${state.body} opened=${lsEngine.state.opened}`)
+  }
+
+  {
+    // The opt-in half: the same answer plus a real verdict.
+    const { res, state } = fakeRes()
+    await ls.handler(fakeReq({
+      url: `${ROUTES.ls}?alias=a&path=${encodeURIComponent('/srv/data')}&withWritable=1`,
+      headers: { host: 'localhost:4074' },
+    }), res)
+    const body = JSON.parse(state.body)
+    check('withWritable=1 answers 200 with the same entries', state.status === 200 && body.entries?.length === 1, state.body)
     check('a creatable directory reports writable', body.writable === true, state.body)
     const probes = lsEngine.state.unlinked.filter(target => target.startsWith('/srv/data/.dsh-wprobe-'))
     check('the probe creates (and removes) exactly one .dsh-wprobe- file',
@@ -1419,7 +1456,7 @@ function fakeUploadReq ({ url, host = 'localhost:4074', chunks, method = 'POST' 
     const fallbackRoutes = makeRoutes({ engine: fallbackEngine, router: {}, forwards, shells, ctx: { get: () => undefined } })
     const { res, state } = fakeRes()
     await fallbackRoutes.find(route => route.path === ROUTES.ls).handler(fakeReq({
-      url: `${ROUTES.ls}?alias=a&path=${encodeURIComponent('/srv/data')}`,
+      url: `${ROUTES.ls}?alias=a&path=${encodeURIComponent('/srv/data')}&withWritable=1`,
       headers: { host: 'localhost:4074' },
     }), res)
     const body = JSON.parse(state.body)
@@ -1439,7 +1476,7 @@ function fakeUploadReq ({ url, host = 'localhost:4074', chunks, method = 'POST' 
     const deniedRoutes = makeRoutes({ engine: deniedEngine, router: {}, forwards, shells, ctx: { get: () => undefined } })
     const { res, state } = fakeRes()
     await deniedRoutes.find(route => route.path === ROUTES.ls).handler(fakeReq({
-      url: `${ROUTES.ls}?alias=a&path=${encodeURIComponent('/srv/locked')}`,
+      url: `${ROUTES.ls}?alias=a&path=${encodeURIComponent('/srv/locked')}&withWritable=1`,
       headers: { host: 'localhost:4074' },
     }), res)
     const body = JSON.parse(state.body)

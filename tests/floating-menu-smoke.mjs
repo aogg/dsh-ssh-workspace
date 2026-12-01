@@ -1003,20 +1003,32 @@ console.log('\n[add dialog: an unwritable directory blocks the save]')
   if (dialogStart < 0 || dialogEnd < 0) throw new Error('client.js lost FloatingAddDialog')
   const addDialog = floatingSource.slice(dialogStart, dialogEnd)
 
-  check('the dialog keeps a writability state seeded as writable (absent = not a "no")',
-    addDialog.includes('const [writable, setWritable] = React.useState(true)'))
-  check('the /ls reply\'s writable field is consumed, and only an explicit false is a verdict',
-    addDialog.includes('setWritable(data.writable !== false)'))
+  check('the dialog keeps a tri-state writability state seeded as "not judged"',
+    addDialog.includes('const [writable, setWritable] = React.useState(null)'))
+  check('the listing\'s inline verdict (older server) is read through the shared tri-state reader',
+    addDialog.includes('const verdict = listingWritable(data)') && addDialog.includes('setWritable(verdict)'))
   const staleGuard = addDialog.indexOf('if (seq !== loadSeq.current) return')
-  const writableWrite = addDialog.indexOf('setWritable(data.writable !== false)')
+  const writableWrite = addDialog.indexOf('setWritable(verdict)')
   check('...after the stale-answer guard, so a slow older listing cannot flip it',
     staleGuard > 0 && writableWrite > staleGuard, `guard@${staleGuard} write@${writableWrite}`)
-  check('the listing is the only writer (a host switch and a directory step both land here)',
-    (addDialog.match(/setWritable\(/g) ?? []).length === 1)
+  check('browsing never asks for the probe: the listing call carries no withWritable',
+    !addDialog.includes('withWritable'))
+  check('the verdict is a second, non-blocking pass fired after the paint',
+    /\) setPath\(data\.path\)[\s\S]*?void fillWritability\(/.test(addDialog) &&
+    addDialog.includes('const fillWritability = async (target, seq) =>') &&
+    addDialog.includes('probeRemoteWritability(target, { alias })'),
+    'the browse listing must not await the probe')
+  const backfillWrite = addDialog.indexOf('setWritable(result.writable)')
+  check('the backfilled verdict is seq-guarded too (a navigation wins)',
+    backfillWrite > addDialog.indexOf('if (seq !== loadSeq.current) return', backfillWrite - 400),
+    `backfill@${backfillWrite}`)
+  check('a failed probe keeps its reason for the hint + retry (never a silent dead button)',
+    addDialog.includes('setWritableError(result.error ?? null)') &&
+    addDialog.includes('onClick: recheckWritability'))
   check('an unwritable directory shows the panel dialog\'s warning, gated on a resolved listing',
-    /path != null && !loading && loadError == null && !writable && jsx\('div', \{ className: 'sshwsp-warn', children: t\('remote\.notWritable'\) \}\)/.test(addDialog))
-  check('save is disabled on an unwritable directory',
-    addDialog.includes("const saveDisabled = saving || alias === '' || path == null || loading || loadError != null || !writable"))
+    /path != null && !loading && loadError == null && writable === false && jsx\('div', \{ className: 'sshwsp-warn', children: t\('remote\.notWritable'\) \}\)/.test(addDialog))
+  check('save is disabled until the verdict is an explicit yes',
+    addDialog.includes("const saveDisabled = saving || alias === '' || path == null || loading || loadError != null || writable !== true"))
   check('the warning key exists in both locales',
     (source.match(/'remote\.notWritable':/g) ?? []).length === 2)
   check('the unused hostEditable variable is gone (this dialog has no default-path step)',

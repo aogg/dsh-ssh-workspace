@@ -288,7 +288,9 @@ console.log('\n[a test probe connects, reports, and writes nothing]')
       JSON.stringify({ pool: [...engine.pool.keys()], forgotten: engine.forgotten }))
 
     // The create-mode picker uses the ls action; its reply must keep the same
-    // shape GET /ls answers with (path echo, entries, writable).
+    // shape GET /ls answers with (path echo, entries, writable) — including the
+    // browse-path rule that `writable` is null unless the caller opts in with
+    // `withWritable` (the probe is 5–6 serial round trips, so browsing skips it).
     const files = new Map([['/home/draft/notes.txt', Buffer.from('hi')]])
     const directories = new Set(['/home/draft', '/home/draft/projects'])
     engine.withDraftSftp = async (resolved, operation) => await operation(sftpDouble(files, directories))
@@ -296,14 +298,25 @@ console.log('\n[a test probe connects, reports, and writes nothing]')
       action: 'ls',
       draft: { alias: 'fresh-box', host: '10.0.0.10', port: 22, user: 'ao', auth: { kind: 'agent' } },
     })
-    check('a draft listing answers the /ls shape (path, entries, writable)',
-      typeof listing.body?.path === 'string' && Array.isArray(listing.body?.entries) && typeof listing.body?.writable === 'boolean',
+    check('a draft listing answers the /ls shape (path, entries, unjudged writable)',
+      typeof listing.body?.path === 'string' && Array.isArray(listing.body?.entries) && listing.body?.writable === null,
       listing.raw)
     check('a draft listing without a path starts at the login directory',
       listing.body?.path === '/home/draft', listing.raw)
     check('a draft listing maps entries to name/type rows',
       listing.body?.entries?.some(entry => entry.name === 'projects' && entry.type === 'directory') === true,
       listing.raw)
+    // The opt-in half must work through the draft channel too, or the editor's
+    // picker could never surface a verdict the saved-host channel can.
+    const probedListing = await post(probe, {
+      action: 'ls',
+      withWritable: true,
+      draft: { alias: 'fresh-box', host: '10.0.0.10', port: 22, user: 'ao', auth: { kind: 'agent' } },
+    })
+    check('a draft listing with withWritable:true carries a real verdict',
+      probedListing.body?.writable === true, probedListing.raw)
+    check('...and still carries the path echo and entries',
+      probedListing.body?.path === '/home/draft' && Array.isArray(probedListing.body?.entries), probedListing.raw)
     check('an absolute draft path is honoured verbatim', (await post(probe, {
       action: 'ls',
       path: '/home/draft/projects',
