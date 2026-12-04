@@ -234,6 +234,10 @@ console.log('\n[collectRemoteWorkspaces: the OS rides every identity spelling]')
 
 // ---------------------------------------------------------------------------
 console.log('\n[syncHostOsMarks: the alias tag rides the same reply]')
+// /hosts already reports the tag's EFFECTIVE value (on unless the entry stores
+// false), so the client's only rule is `=== true`. The false / absent rows
+// below are the shapes a stale or hand-written reply can still carry: they must
+// never put an alias into the map.
 
 {
   const marks = loadMarks()
@@ -244,9 +248,9 @@ console.log('\n[syncHostOsMarks: the alias tag rides the same reply]')
     { alias: '', aliasTag: true },
     { alias: 'junk', aliasTag: 'yes' },
   ])
-  check('an opted-in alias lands in the tag map', marks.hostAliasTagByAlias.get('win') === true,
+  check('an alias reported on (the default) lands in the tag map', marks.hostAliasTagByAlias.get('win') === true,
     JSON.stringify([...marks.hostAliasTagByAlias]))
-  check('off, absent, blank-alias and non-boolean stay out (off is the default, a stale reply must not leave tags behind)',
+  check('a stored false, an absent field, a blank alias and a non-boolean stay out (only true draws a tag; a stale reply must not leave tags behind)',
     !marks.hostAliasTagByAlias.has('off') && !marks.hostAliasTagByAlias.has('absent') &&
     !marks.hostAliasTagByAlias.has('') && !marks.hostAliasTagByAlias.has('junk'),
     JSON.stringify([...marks.hostAliasTagByAlias]))

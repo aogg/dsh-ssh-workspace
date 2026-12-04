@@ -152,6 +152,13 @@ check('the default-path input + 选择… button keep their shared baseline and 
 check('the niubash checkbox keeps its three-state semantics',
   body.includes('niubashInitialized ? t(\'editor.niubashAutoDeployDone\') : t(\'editor.niubashAutoDeployHint\')')
   && body.includes('setNiubashAutoDeploy,\n                    niubashInitialized,'))
+// The alias tag is ON by default, so the checkbox state is inverted from the
+// stored shape: a NEW host starts checked, and an existing one echoes the
+// effective value /hosts sends (absent / true both read as checked; only a
+// stored false shows unchecked).
+check('the alias-tag checkbox defaults to checked and echoes the effective stored value',
+  editor.includes("const [aliasTag, setAliasTag] = React.useState(editing ? host.aliasTag !== false : true)"),
+  `aliasTag state=${(editor.match(/const \[aliasTag, setAliasTag\] = [^\n]*/u) ?? [''])[0]}`)
 
 // ---------------------------------------------------------------------------
 console.log('[the disclosure: a real button, collapsed by default, render-on-expand]')
@@ -201,10 +208,11 @@ console.log('[the 「已填 N 项」 count: non-default values only]')
     && count.includes("bashPath.trim() !== ''")
     && count.includes("defaultPath.trim() !== ''"),
     `counter=${count.replace(/\s+/gu, ' ')}`)
-  check('the three switches count when on',
+  check('the three switches count when on — except aliasTag, which counts when OFF (it defaults on)',
     count.includes('agentForward === true')
     && count.includes('compress === true')
-    && count.includes('aliasTag === true'))
+    && count.includes('aliasTag === false'),
+    'the tag is on by default, so clearing the box is the deviation')
   check('the prompt level counts when it has entries or a disabled list',
     count.includes('promptLevel.globs.length > 0')
     && count.includes('promptLevel.scripts.length > 0')

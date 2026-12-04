@@ -36,7 +36,12 @@
  *      while unmount / enable did nothing;
  *   6. the inline and the dialog rendering must share ONE body array and ONE
  *      save path, or the two entry points drift and the tab silently edits a
- *      different form than the dialog.
+ *      different form than the dialog;
+ *   7. the injected tab must show ONE block at a time — a left menu of real
+ *      buttons (two groups, one item per win host) and a single pane on the
+ *      right, never the old page-long stack of guidance + skill + hosts. The
+ *      selection falls back to 工具公告 when a refresh drops the selected host,
+ *      and the layout wraps by flex-wrap, not by a viewport media query.
  *
  * Everything here reads lib/client.js as TEXT — no browser, no React, no SSH.
  * That is deliberate: the client is one bundle with no build step, so a source
@@ -145,6 +150,14 @@ const NEW_I18N_KEYS = [
   'orphans.none',
   // 0.4.1 review fix: the retry button's own busy label.
   'injected.retrying',
+  // 0.4.1: the injected tab became a left menu + one pane, so its nav needs a
+  // group label, two group titles, a short label for the guidance item and the
+  // miss explanation.
+  'injected.groupContent',
+  'injected.groupNiubash',
+  'injected.navGuidance',
+  'injected.navLabel',
+  'injected.missHint',
 ]
 for (const key of NEW_I18N_KEYS) {
   const needle = `'${key}':`
@@ -930,10 +943,10 @@ check('the error is a banner, not an early return: the error page branch is gone
   && injected.includes('const errorBar = error === null ? null : jsxs(\'div\', {')
   && count(injected, 'errorBar') >= 3,
   `errorBar uses=${count(injected, 'errorBar')} earlyReturn=${count(injected, 'if (error !== null)')}`)
-check('the banner and the three content blocks share ONE return branch',
-  /return jsxs\('div', \{ children: \[\s*\n\s*hint,\s*\n[\s\S]{0,160}?errorBar,/.test(injected)
-  && injected.indexOf('errorBar,', injected.lastIndexOf('errorBar =')) < injected.indexOf("t('injected.guidance')", injected.lastIndexOf('errorBar =')),
-  `bannerAt=${injected.indexOf('errorBar,', injected.lastIndexOf('errorBar ='))} guidanceAt=${injected.indexOf("t('injected.guidance')", injected.lastIndexOf('errorBar ='))}`)
+check('the banner and the menu/pane split share ONE return branch',
+  /return jsxs\('div', \{ children: \[\s*\n\s*hint,\s*\n[\s\S]{0,200}?errorBar,/.test(injected)
+  && injected.indexOf('errorBar,', injected.lastIndexOf('errorBar =')) < injected.indexOf("className: 'sshwsp-injected-split'", injected.lastIndexOf('errorBar =')),
+  `bannerAt=${injected.indexOf('errorBar,', injected.lastIndexOf('errorBar ='))} splitAt=${injected.indexOf("className: 'sshwsp-injected-split'", injected.lastIndexOf('errorBar ='))}`)
 check('the retry button carries its own 读取中… state and is disabled while busy',
   injected.includes('const [retrying, setRetrying] = React.useState(false)')
   && injected.includes('if (retrying) return')
@@ -949,11 +962,136 @@ check('the loading state only shows when nothing was ever received',
   && injected.includes('errorBar ?? jsx(\'div\', { className: \'sshwsp-empty\', children: t(\'panel.loading\') })')
   && !injected.includes('if (!loaded ||'),
   `infoGate=${count(injected, 'if (info === null)')} loadingFallback=${count(injected, "t('panel.loading')")}`)
-check('the three read-only blocks survive the move into the tab',
-  injected.includes("t('injected.guidance')")
-  && injected.includes("t('injected.skill')")
-  && injected.includes("t('injected.niubash')")
-  && injected.includes('info.guidance'))
+// ===========================================================================
+console.log('\n[the injected tab: left nav groups, exactly one pane on the right]')
+// ===========================================================================
+// The tab used to stack all three blocks (guidance / skill / per-host Niubash)
+// on one scroll. It is now a two-column view: a real <nav> of real buttons on
+// the left, exactly ONE block on the right. Everything below pins that shape —
+// group order, one item per host, the static empty line, the default selection,
+// aria-current, and the fact that the three blocks became mutually exclusive.
+check('the split is one container holding the nav and a single pane body',
+  injected.includes("jsxs('div', { className: 'sshwsp-injected-split', children: [nav, paneBody] })")
+  && count(injected, 'sshwsp-injected-split') === 1,
+  `split literal=${count(injected, "children: [nav, paneBody]")} class uses=${count(injected, 'sshwsp-injected-split')}`)
+check('the left column is a real <nav> with an aria-label',
+  injected.includes("jsxs('nav', {")
+  && injected.includes("className: 'sshwsp-injected-nav'")
+  && injected.includes("'aria-label': t('injected.navLabel')"),
+  `nav=${count(injected, "jsxs('nav', {")} label=${count(injected, "'aria-label': t('injected.navLabel')")}`)
+{
+  const groupContentAt = injected.indexOf("className: 'sshwsp-injected-nav-group-title', children: t('injected.groupContent')")
+  const groupNiubashAt = injected.indexOf("className: 'sshwsp-injected-nav-group-title', children: t('injected.groupNiubash')")
+  check('the two group titles render in order: 注入内容 → Niubash 使用要点',
+    groupContentAt >= 0 && groupNiubashAt > groupContentAt,
+    `contentAt=${groupContentAt} niubashAt=${groupNiubashAt}`)
+  check('group one holds 工具公告 then local-exec 技能, in that order',
+    injected.indexOf("navItem('guidance'") >= 0
+    && injected.indexOf("navItem('skill'") > injected.indexOf("navItem('guidance'")
+    && injected.indexOf("navItem('skill'") < groupNiubashAt,
+    `guidanceAt=${injected.indexOf("navItem('guidance'")} skillAt=${injected.indexOf("navItem('skill'")} groupAt=${groupNiubashAt}`)
+  check('group two comes after both content items (the per-host list is its own group)',
+    groupNiubashAt > injected.indexOf("navItem('skill'"),
+    `groupAt=${groupNiubashAt} skillAt=${injected.indexOf("navItem('skill'")}`)
+}
+check('every host gets exactly one menu item, identified by host:<alias>',
+  injected.includes(': hosts.map(row => navItem(')
+  && injected.includes('`host:${row.alias}`,')
+  && count(injected, '`host:${row.alias}`') === 3,
+  `hosts.map=${count(injected, 'hosts.map(row => navItem(')} hostKey=${count(injected, '`host:${row.alias}`')}`)
+check('a host item shows the alias on the left and a hit / miss badge on the right',
+  injected.includes("className: 'sshwsp-injected-nav-label', children: label")
+  && injected.includes("row.hit ? t('injected.hit') : t('injected.miss')")
+  && injected.includes('title,'),
+  `label=${count(injected, 'sshwsp-injected-nav-label')} badge=${count(injected, "t('injected.hit')")}`)
+check('no hosts renders one non-clickable static line instead of an item',
+  injected.includes('hosts.length === 0')
+  && injected.includes("className: 'sshwsp-injected-nav-empty', children: t('injected.noHosts')")
+  && injected.includes(": hosts.map(row => navItem("),
+  `emptyGate=${count(injected, 'hosts.length === 0')} emptyLine=${count(injected, 'sshwsp-injected-nav-empty')}`)
+check('the menu opens on the guidance item (工具公告)',
+  injected.includes("const [selected, setSelected] = React.useState('guidance')"))
+check('the items are real <button>s, not div onClick handlers',
+  /const navItem = \(key, label, title, badge\) => jsx\('button', \{/u.test(injected)
+  && count(injected, "type: 'button',") === 1,
+  `typeButton=${count(injected, "type: 'button',")}`)
+check('clicking an item writes the selection state',
+  injected.includes('onClick: () => setSelected(key)'))
+check('the active item carries aria-current="true"; the others carry nothing',
+  injected.includes("'aria-current': activeKey === key ? 'true' : undefined"),
+  `ariaCurrent=${count(injected, "'aria-current'")}`)
+{
+  const expressionAt = injected.indexOf('const activeKey =')
+  const expressionEnd = injected.indexOf('const activeHost =', expressionAt)
+  const expression = expressionAt >= 0 && expressionEnd > expressionAt
+    ? injected.slice(expressionAt, expressionEnd)
+    : ''
+  check('a selection whose host vanished falls back to the guidance item AT RENDER TIME (no flash)',
+    expression.includes("selected === 'guidance'")
+    && expression.includes("selected === 'skill'")
+    && expression.includes('hosts.some(row => `host:${row.alias}` === selected)')
+    && expression.includes(": 'guidance'"),
+    `activeKey expression=${expression.replace(/\s+/gu, ' ').slice(0, 220)}`)
+}
+{
+  const gAt = injected.indexOf("const guidancePane = jsxs('div', {")
+  const sAt = injected.indexOf("const skillPane = jsxs('div', {")
+  const hAt = injected.indexOf("const hostPane = (row) => jsxs('div', {")
+  const endAt = injected.indexOf('const paneBody =')
+  const guidanceSrc = gAt >= 0 && sAt > gAt ? injected.slice(gAt, sAt) : ''
+  const skillSrc = sAt >= 0 && hAt > sAt ? injected.slice(sAt, hAt) : ''
+  const hostSrc = hAt >= 0 && endAt > hAt ? injected.slice(hAt, endAt) : ''
+  check('three pane builders exist and cover the whole right-hand body',
+    guidanceSrc !== '' && skillSrc !== '' && hostSrc !== '',
+    `guidance=${guidanceSrc.length} skill=${skillSrc.length} host=${hostSrc.length}`)
+  check('the guidance pane is title + hint + the full text (no skill / host content)',
+    guidanceSrc.includes("className: 'sshwsp-injected-pane-title', children: t('injected.guidance')")
+    && guidanceSrc.includes("t('injected.guidanceHint')")
+    && guidanceSrc.includes('children: info.guidance')
+    && !guidanceSrc.includes('injected.niubashHint'),
+    `guidancePane=${guidanceSrc.length}`)
+  check('the skill pane keeps the registered state, description, whenToUse and body',
+    skillSrc.includes("t('skill.modelOnly')")
+    && skillSrc.includes("t('skill.notRegistered')")
+    && skillSrc.includes('info.skill.description')
+    && skillSrc.includes('info.skill.whenToUse')
+    && skillSrc.includes('children: info.skill.content'),
+    `skillPane=${skillSrc.length}`)
+  check('the host pane is alias + badge (+ version), the gate hint, then hit text or the miss why-not',
+    hostSrc.includes('title: row.alias')
+    && hostSrc.includes("t('injected.hit')")
+    && hostSrc.includes("t('injected.niubashHint')")
+    && hostSrc.includes("t('injected.injectedAt')")
+    && hostSrc.includes("t('injected.missHint')"),
+    `hostPane=${hostSrc.length}`)
+  check('each pane is a labelled region (role=region + aria-label)',
+    count(injected, "role: 'region'") === 3
+    && (guidanceSrc + skillSrc + hostSrc).split("role: 'region'").length - 1 === 3,
+    `regions=${count(injected, "role: 'region'")}`)
+  check('the panes keep the aliases machine-readable via monospace + title',
+    hostSrc.includes("className: 'sshwsp-injected-pane-alias'"),
+    `aliasClass=${count(hostSrc, 'sshwsp-injected-pane-alias')}`)
+}
+{
+  const selectionAt = injected.indexOf('const paneBody =')
+  const selection = selectionAt >= 0 ? injected.slice(selectionAt, selectionAt + 400) : ''
+  check('the three blocks are MUTUALLY EXCLUSIVE branches of one selection (never all three)',
+    selection.includes("activeKey === 'guidance'")
+    && selection.includes('? guidancePane')
+    && selection.includes(": activeKey === 'skill'")
+    && selection.includes('? skillPane')
+    && selection.includes(': hostPane(activeHost)'),
+    `selection=${selection.replace(/\s+/gu, ' ').slice(0, 220)}`)
+  check('nothing renders the three blocks side by side any more',
+    !injected.includes('info.niubash?.hosts ?? []).map(')
+    && count(injected, 'children: info.guidance') === 1
+    && count(injected, 'children: info.skill.content') === 1,
+    `guidance=${count(injected, 'children: info.guidance')} skillBody=${count(injected, 'children: info.skill.content')}`)
+}
+check('the retired injected.niubash block title is gone from both dictionaries and the code',
+  count(source, "'injected.niubash':") === 0
+  && count(source, "t('injected.niubash')") === 0,
+  `dictRows=${count(source, "'injected.niubash':")} callSites=${count(source, "t('injected.niubash')")}`)
 
 // ===========================================================================
 console.log('\n[styles: the tab strip uses the theme tokens]')
@@ -1051,7 +1189,47 @@ check('a keyboard-focused tab draws an inset focus ring from a theme token',
   check('every tab colour is a theme variable (no bare hex outside a var() fallback)',
     tabRules.length >= 5 && offenders.length === 0,
     `rules=${tabRules.length} offenders=${JSON.stringify(offenders)}`)
+
+  // The injected split gets the same treatment: it is a brand-new surface, and
+  // a hard-coded colour there would ignore the dark theme the panel lives in.
+  const splitRules = rules.filter(rule => rule.selector.includes('.sshwsp-injected'))
+  const splitOffenders = []
+  for (const rule of splitRules) {
+    const stripped = stripVarCalls(rule.body)
+    const hits = [...stripped.matchAll(/#[0-9a-fA-F]{3,8}\b/gu)].map(match => match[0])
+    if (hits.length > 0) {
+      splitOffenders.push(`${rule.selector.replace(/\/\*[\s\S]*?\*\//gu, '').trim().replace(/\s+/gu, ' ')} → ${hits.join(', ')}`)
+    }
+  }
+  check('the injected split has its own rules and every colour is a theme variable',
+    splitRules.length >= 10 && splitOffenders.length === 0,
+    `rules=${splitRules.length} offenders=${JSON.stringify(splitOffenders)}`)
 }
+
+// ===========================================================================
+console.log('\n[styles: the injected tab is a wrapping two-column split]')
+// ===========================================================================
+check('.sshwsp-injected-split is a flex row that wraps (no viewport media query)',
+  /\.sshwsp-injected-split \{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap[^}]*gap:\s*12px/u.test(source),
+  'expected display:flex + flex-wrap:wrap + gap:12px')
+check('the menu column is pinned to 132px and the pane takes the remaining width',
+  /\.sshwsp-injected-nav \{[^}]*flex:\s*0 0 132px/u.test(source)
+  && /\.sshwsp-injected-pane \{[^}]*flex:\s*1 1 220px[^}]*min-width:\s*0/u.test(source),
+  `nav132=${count(source, 'flex: 0 0 132px')} paneFlex=${count(source, 'flex: 1 1 220px')}`)
+check('a menu item is a chrome-less full-width button with hover / active / focus-visible states',
+  /\.sshwsp-injected-nav-item \{[^}]*appearance:\s*none[^}]*width:\s*100%/u.test(source)
+  && /\.sshwsp-injected-nav-item:hover \{[^}]*var\(--dsw-alias-interactive-bg-hover/u.test(source)
+  && /\.sshwsp-injected-nav-item\.is-active \{[^}]*var\(--dsw-alias-label-primary/u.test(source)
+  && /\.sshwsp-injected-nav-item:focus-visible \{[^}]*outline:\s*2px solid var\(--dsw-alias-button-info-fill/u.test(source),
+  'expected the four .sshwsp-injected-nav-item rules')
+check('the alias label ellipsizes on one line and the group titles / empty line are themed',
+  /\.sshwsp-injected-nav-label \{[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/u.test(source)
+  && /\.sshwsp-injected-nav-group-title \{[^}]*var\(--dsw-alias-label-tertiary/u.test(source)
+  && /\.sshwsp-injected-nav-empty \{[^}]*var\(--dsw-alias-label-tertiary/u.test(source),
+  `label=${count(source, '.sshwsp-injected-nav-label')} groupTitle=${count(source, '.sshwsp-injected-nav-group-title')}`)
+check('the pane title is a themed bold row that can wrap',
+  /\.sshwsp-injected-pane-title \{[^}]*font-weight:\s*700[^}]*var\(--dsw-alias-label-primary/u.test(source)
+  && /\.sshwsp-injected-pane-title \{[^}]*overflow-wrap:\s*anywhere/u.test(source))
 
 console.log(`\n=== ${passes.length} passed, ${failures.length} failed ===`)
 if (failures.length > 0) {

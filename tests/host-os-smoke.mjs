@@ -132,35 +132,44 @@ console.log('\n[store semantics]')
 }
 
 // ---------------------------------------------------------------------------
-console.log('\n[store semantics: the aliasTag opt-in]')
+console.log('\n[store semantics: the aliasTag default-on switch]')
 //
-// The sidebar alias tag rides the same opt-in shape as the transport flags:
-// absent = off (older entries, hand-written stores), true = on, and a boolean
-// false never lands on disk — so an entry that never turned the tag on stays
-// byte-identical to an older version's. A non-boolean value must fail
-// validation with its own message instead of guessing a state.
+// The sidebar alias tag is ON by default, so its stored shape is inverted from
+// the transport flags: absence = on (older entries, hand-written stores, a new
+// host), true also writes nothing (it means "back to the default"), and only an
+// explicit false lands on disk — that key is what remembers a user who cleared
+// the box. A non-boolean value must fail validation with its own message
+// instead of guessing a state.
 
 {
   const home = mkdtempSync(path.join(tmpdir(), 'dsh-host-os-aliastag-'))
   try {
     const store = new HostConfigStore(path.join(home, 'store.json'))
 
-    const tagged = store.create({ alias: 'tagged', host: 't.example', user: 'u', auth: { kind: 'agent' }, aliasTag: true })
-    check('create with aliasTag:true stores the opt-in', tagged.aliasTag === true, JSON.stringify(tagged))
-    const untagged = store.create({ alias: 'untagged', host: 'n.example', user: 'u', auth: { kind: 'agent' }, aliasTag: false })
-    check('a false never lands on disk (off = absence of the key)',
-      !Object.hasOwn(untagged, 'aliasTag'), JSON.stringify(Object.keys(untagged)))
     const bare = store.create({ alias: 'bare', host: 'b.example', user: 'u', auth: { kind: 'agent' } })
-    check('a create without the key stores no key (older-version shape)',
+    check('a create without the key stores no key — absent means the tag is ON',
       !Object.hasOwn(bare, 'aliasTag'), JSON.stringify(Object.keys(bare)))
+    const tagged = store.create({ alias: 'tagged', host: 't.example', user: 'u', auth: { kind: 'agent' }, aliasTag: true })
+    check('a create with aliasTag:true also stores no key (true is the default)',
+      !Object.hasOwn(tagged, 'aliasTag'), JSON.stringify(Object.keys(tagged)))
+    const untagged = store.create({ alias: 'untagged', host: 'n.example', user: 'u', auth: { kind: 'agent' }, aliasTag: false })
+    check('a create with aliasTag:false lands the false on disk (the remembered opt-out)',
+      untagged.aliasTag === false, JSON.stringify(untagged))
+    const stored = JSON.parse(readFileSync(store.path, 'utf8')).hosts.find(entry => entry.alias === 'untagged')
+    check('the false is what reaches the document', stored.aliasTag === false, JSON.stringify(stored))
 
-    store.update('bare', { aliasTag: true })
-    check('an update can turn the tag on', store.find('bare').aliasTag === true, JSON.stringify(store.find('bare')))
-    store.update('bare', { aliasTag: false })
-    check('turning the tag off drops the key again', !Object.hasOwn(store.find('bare'), 'aliasTag'), JSON.stringify(store.find('bare')))
-    store.update('tagged', { description: 'touched' })
-    check('an update without the key keeps the stored opt-in',
-      store.find('tagged').aliasTag === true, JSON.stringify(store.find('tagged')))
+    store.update('untagged', { aliasTag: true })
+    check('an update with true clears the stored false (back to the default)',
+      !Object.hasOwn(store.find('untagged'), 'aliasTag'), JSON.stringify(store.find('untagged')))
+    store.update('untagged', { aliasTag: false })
+    check('an update with false stores the opt-out', store.find('untagged').aliasTag === false,
+      JSON.stringify(store.find('untagged')))
+    store.update('untagged', { description: 'touched' })
+    check('an update WITHOUT the key keeps the stored false (an older client cannot switch the tag on)',
+      store.find('untagged').aliasTag === false, JSON.stringify(store.find('untagged')))
+    store.update('bare', { description: 'touched' })
+    check('an update without the key leaves a default-on entry keyless',
+      !Object.hasOwn(store.find('bare'), 'aliasTag'), JSON.stringify(store.find('bare')))
 
     // A hand-written store may carry garbage: the next write must reject it.
     writeFileSync(store.path, JSON.stringify({
@@ -437,22 +446,49 @@ console.log('\n[hosts/save + hosts: the route carries the field]')
         (await hosts()).find(entry => entry.alias === 'clearme')?.os === undefined)
     }
     {
-      const reply = await call(routes, ROUTES.hostSave, { method: 'POST', body: form('tagon', { aliasTag: true }) })
-      check('a save with the tag stores the opt-in (payload whitelist carries the field)',
-        reply.body.ok === true && store.find('tagon').aliasTag === true, JSON.stringify(store.find('tagon')))
-      const row = (await hosts()).find(entry => entry.alias === 'tagon')
-      check('GET /hosts reports the tag on (the editor prefills the checkbox)',
+      const reply = await call(routes, ROUTES.hostSave, { method: 'POST', body: form('default-on') })
+      check('a save without the key answers ok', reply.body.ok === true, JSON.stringify(reply.body))
+      check('the missing key stored nothing — absent means ON',
+        !Object.hasOwn(store.find('default-on'), 'aliasTag'), JSON.stringify(store.find('default-on')))
+      const row = (await hosts()).find(entry => entry.alias === 'default-on')
+      check('GET /hosts reports the EFFECTIVE value (true) when the field is absent',
         row?.aliasTag === true, JSON.stringify(row))
     }
     {
-      // The editor always posts the boolean, so an absent key is an unchecked
-      // box (or an older client) — both mean OFF, never "keep the old value".
-      const reply = await call(routes, ROUTES.hostSave, { method: 'POST', body: { originalAlias: 'tagon', ...form('tagon') } })
+      const reply = await call(routes, ROUTES.hostSave, { method: 'POST', body: form('switched-off', { aliasTag: false }) })
+      check('a save with the box cleared stores the opt-out (payload whitelist carries the field)',
+        reply.body.ok === true && store.find('switched-off').aliasTag === false, JSON.stringify(store.find('switched-off')))
+      const row = (await hosts()).find(entry => entry.alias === 'switched-off')
+      check('GET /hosts reports false for the stored opt-out',
+        row?.aliasTag === false, JSON.stringify(row))
+    }
+    {
+      const reply = await call(routes, ROUTES.hostSave, { method: 'POST', body: form('switched-on', { aliasTag: true }) })
+      check('a save with the box checked answers ok', reply.body.ok === true, JSON.stringify(reply.body))
+      check('true writes no key (it is the default)',
+        !Object.hasOwn(store.find('switched-on'), 'aliasTag'), JSON.stringify(store.find('switched-on')))
+      check('GET /hosts still reports true',
+        (await hosts()).find(entry => entry.alias === 'switched-on')?.aliasTag === true)
+    }
+    {
+      // An OLD client never renders the checkbox, so it posts no aliasTag at
+      // all. That absence must keep the stored opt-out — reading it as false
+      // happened to agree, but reading it as "off" when the user had it off is
+      // not the contract: absent means "leave it alone".
+      const reply = await call(routes, ROUTES.hostSave, { method: 'POST', body: { originalAlias: 'switched-off', ...form('switched-off') } })
       check('a save without the key answers ok', reply.body.ok === true, JSON.stringify(reply.body))
-      check('the missing key turned the tag off in the store',
-        !Object.hasOwn(store.find('tagon'), 'aliasTag'), JSON.stringify(store.find('tagon')))
-      check('GET /hosts reports the tag off',
-        (await hosts()).find(entry => entry.alias === 'tagon')?.aliasTag === false)
+      check('an older client\'s save keeps the stored false',
+        store.find('switched-off').aliasTag === false, JSON.stringify(store.find('switched-off')))
+      check('GET /hosts keeps reporting the stored opt-out',
+        (await hosts()).find(entry => entry.alias === 'switched-off')?.aliasTag === false)
+    }
+    {
+      const reply = await call(routes, ROUTES.hostSave, { method: 'POST', body: { originalAlias: 'switched-off', ...form('switched-off', { aliasTag: true }) } })
+      check('an explicit true from the editor clears the stored false',
+        reply.body.ok === true && !Object.hasOwn(store.find('switched-off'), 'aliasTag'),
+        JSON.stringify(store.find('switched-off')))
+      check('GET /hosts flips back to true',
+        (await hosts()).find(entry => entry.alias === 'switched-off')?.aliasTag === true)
     }
   } finally {
     rmSync(home, { recursive: true, force: true })
