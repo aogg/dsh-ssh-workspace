@@ -14,6 +14,8 @@
 ![dsh](https://img.shields.io/badge/DSH-%3E%3D%200.2.0--rc.1-blue)
 ![ssh2](https://img.shields.io/badge/ssh2-%5E1.17.0-lightgrey)
 
+**已适配 DSH 0.2.2-rc.5**（2026-12-10 完成兼容性核对；支持范围 `>= 0.2.0-rc.1` 向上开放，旧版本继续支持）
+
 **简体中文** · [English](https://github.com/siqyka/dsh-ssh-workspace/blob/main/README.en.md)
 
 </div>

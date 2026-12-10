@@ -48,6 +48,7 @@ const EXPECTED_TOOLS = [
   'ssh_workspace_enable',
   'ssh_workspace_status',
   'ssh_workspace_exec',
+  'ssh_workspace_bash',
   'ssh_workspace_transfer',
   'ssh_workspace_shell',
   'ssh_workspace_forward',
@@ -57,10 +58,11 @@ const EXPECTED_TOOLS = [
 // lib/routes.js: hosts, host save/default-path/delete/forget-key/disconnect,
 // test, probe (draft test/ls for the editor's test button and the create-mode
 // picker), ls, status, mount, unmount, enable, the five agent-prompt routes,
-// the skill route, the five floating-workspace routes (list/save/update/
-// delete/reorder), forward, unforward, the six saved-forward routes
+// the skill route, the three niubash task routes (status/init/cancel), the
+// injected-content route, the five floating-workspace routes (list/save/
+// update/delete/reorder), forward, unforward, the six saved-forward routes
 // (save/toggle/delete/remember/probe/settings), transfer, download, upload.
-const EXPECTED_ROUTES = 35
+const EXPECTED_ROUTES = 39
 
 let failures = 0
 function check (label, ok, detail) {

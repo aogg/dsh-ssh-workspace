@@ -668,9 +668,17 @@ console.log('\n[tools: ssh_workspace_bash detect / provision]')
     result.ok === true && result.action === 'detect' && result.dialect === 'posix'
     && result.bash?.path === BASH && result.bash?.source === 'pinned' && result.bash?.version?.startsWith('GNU bash'),
     JSON.stringify(result))
+  // The parameters object has TWO honest shapes depending on the peer root: the
+  // real `defineTool` compiles the DSL into standard JSON Schema (per-field
+  // `required: true` becomes a top-level `required` array), while the stub root
+  // passes the authored object through verbatim. Read both the same way.
+  const paramsRoot = tool.parameters.properties ?? tool.parameters
+  const requiredNames = Array.isArray(tool.parameters.required)
+    ? tool.parameters.required
+    : Object.keys(tool.parameters).filter(key => tool.parameters[key]?.required === true)
   check('the schema pins the closed action enum (required)',
-    JSON.stringify(tool.parameters.action.enum) === JSON.stringify(['detect', 'provision']) && tool.parameters.action.required === true,
-    JSON.stringify(tool.parameters.action))
+    JSON.stringify(paramsRoot.action.enum) === JSON.stringify(['detect', 'provision']) && requiredNames.includes('action'),
+    JSON.stringify(paramsRoot.action))
   check('the output schema carries the bash shape (source = the three rungs)',
     JSON.stringify(tool.output.schema.properties.bash.properties.source.enum) === JSON.stringify(['pinned', 'provisioned', 'detected'])
     && tool.output.schema.properties.provisioned.properties.reused.type === 'boolean',

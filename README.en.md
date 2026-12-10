@@ -15,6 +15,8 @@ no manual sync, no mount driver, no third-party filesystem.
 ![dsh](https://img.shields.io/badge/DSH-%3E%3D%200.2.0--rc.1-blue)
 ![ssh2](https://img.shields.io/badge/ssh2-%5E1.17.0-lightgrey)
 
+**DSH 0.2.2-rc.5 adapted** (compatibility verified on 2026-12-10; the support range `>= 0.2.0-rc.1` stays open-ended, older versions remain supported)
+
 [简体中文](https://github.com/siqyka/dsh-ssh-workspace/blob/main/README.md) · **English**
 
 </div>

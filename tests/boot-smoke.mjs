@@ -176,6 +176,7 @@ const expectedTools = [
   'ssh_workspace_enable',
   'ssh_workspace_status',
   'ssh_workspace_exec',
+  'ssh_workspace_bash',
   'ssh_workspace_transfer',
   'ssh_workspace_shell',
   'ssh_workspace_forward',

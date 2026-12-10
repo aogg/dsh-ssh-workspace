@@ -70,7 +70,7 @@ function check (label, ok, detail, onFail) {
 console.log('\n=== projection real smoke ===\n')
 console.log(`[core: ${coreRoot}]`)
 
-const { Context } = requireFromCore('@deepseek-ai/cordis')
+const { Context, symbols: cordisSymbols } = requireFromCore('@deepseek-ai/cordis')
 const { SessionProjectionRegistry } = await import(pathToFileURL(requireFromCore.resolve('@deepseek-ai/dsh-session-projection')).href)
 const { WorkingDirectoryService } = await import(pathToFileURL(requireFromCore.resolve('@deepseek-ai/dsh-working-directory')).href)
 const { installProjectionRelaxation, uninstallProjectionRelaxation } = await import(pathToFileURL(path.join(pluginRoot, 'lib/patch-projection.js')).href)
@@ -96,13 +96,24 @@ const DELETE_THE_WORKAROUND = [
   '    Runbook: docs/upstream-workarounds.md',
 ].join('\n        ')
 
-/** Mount the two host services in the order the roster uses. */
-function mountHost () {
+/**
+ * Mount the two host services in the order the roster uses.
+ *
+ * Since the session-projection-handles upgrade, `working-directory` registers
+ * its unit from the ASYNC `[Service.init]` (the registry's `register` resolves
+ * through `acquire`), and cordis only calls init when IT constructs the
+ * instance through a plugin runtime — a bare `new WorkingDirectoryService(...)`
+ * registers nothing. So this harness drives the same init call cordis would,
+ * and awaits it: a silently empty registry would fake "restore accepted
+ * ssh://" on every check below and the suite would lie in both directions.
+ */
+async function mountHost () {
   const ctx = new Context()
   new SessionProjectionRegistry(ctx)
   // The one service `working-directory` touches at construction.
   ctx.systemPrompt = { context () {}, getContextOrder: () => 0 }
   const service = new WorkingDirectoryService(ctx, { defaultDirectory: path.parse(pluginRoot).root })
+  await service?.[cordisSymbols.init]?.()
   return { ctx, service }
 }
 
@@ -131,7 +142,7 @@ function probe (ctx, cwd) {
 //    banner only helps whoever opens this file, and the person looking at a red
 //    CI line is usually not that person.
 // ---------------------------------------------------------------------------
-const { ctx } = mountHost()
+const { ctx } = await mountHost()
 {
   const result = probe(ctx, SSH_CWD)
   check('the real workingDirectory viewSchema rejects an ssh:// cwd (the reported bug)',
@@ -214,7 +225,8 @@ const { ctx } = mountHost()
   const installed = installProjectionRelaxation(fresh, {})
   check('installing before the unit exists reports no in-place find', installed?.relaxedInPlace === false)
 
-  new WorkingDirectoryService(fresh, { defaultDirectory: path.parse(pluginRoot).root })
+  const late = new WorkingDirectoryService(fresh, { defaultDirectory: path.parse(pluginRoot).root })
+  await late?.[cordisSymbols.init]?.()
   const result = probe(fresh, SSH_CWD)
   check('the unit registered afterwards is relaxed on arrival',
     result.ok === true && result.value === SSH_CWD, result.ok ? result.value : result.message)

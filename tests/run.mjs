@@ -68,6 +68,7 @@ const SUITES = [
   'phase6',
   'store-lock',
   'transfer',
+  'fs-apply-ops',
   'mode-gate',
   'skill-local-exec',
   'guidance',
