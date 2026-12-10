@@ -13,11 +13,17 @@
  * declaration is pinned here so a future edit cannot quietly restore the
  * auto-install.
  *
- * The peers are also read by the Host, not just by the package manager: `app-boot`
- * uses `peerDependencies["@deepseek-ai/dsh"]` as the version gate when a manifest
- * has no top-level `engines.dsh`, and `readPeerNames`/`routeLinked` uses this
- * manifest's peer list to decide whether a linked plugin's Host imports route to
- * the running Host. Deleting the peers to "clean up" would remove both.
+ * DSH version support is declared top-level in `engines.dsh` (`>=0.2.0-rc.1`):
+ * when a manifest carries it, the Host's `app-boot` gate lets that range decide
+ * ALONE and no longer consults the peers. The range is an open floor on purpose —
+ * it covers every version from the original floor up, including the running
+ * 0.2.2-rc.5, and must never degenerate into a single pinned version (the suite
+ * proves a pin would silently drop the other supported versions). The peers are
+ * still read by the Host, just not as a version gate anymore: `readPeerNames`/
+ * `routeLinked` uses this manifest's peer list to decide whether a linked
+ * plugin's Host imports route to the running Host. Deleting the peers to
+ * "clean up" would remove that, and dropping `engines.dsh` would throw the
+ * version declaration back onto the peers (or onto nothing, if they go too).
  *
  * The suite also pins the counterpart decision: `ssh2` is this plugin's OWN
  * dependency, declared in `dependencies` and left to the package manager that
@@ -88,6 +94,115 @@ check(
   'ssh2 stays a real dependency, not a peer',
   (manifest.dependencies ?? {}).ssh2 !== undefined && !peers.includes('ssh2'),
   JSON.stringify({ dependencies: manifest.dependencies, peers })
+)
+
+// ---------------------------------------------- top-level engines.dsh: the version declaration
+console.log('\n[top-level engines.dsh: the version support declaration]')
+
+// The Host gates with `semver.satisfies(runtime, range, { includePrerelease: true })`
+// (app-boot `unmetRequirements`). This checkout has no `semver` of its own and the
+// suite must not add a dependency to get one, so the two range shapes this manifest
+// is allowed to use get a minimal comparator: an open `>=X` floor, plus a bare `X`
+// exact pin — the pin exists only so the last check can PROVE a pin is not
+// multi-version. Precedence follows semver: core fields compare numerically, a
+// release outranks its own prerelease, prerelease identifiers compare numerically
+// when both are numeric, numerics rank below alphanumerics, alphanumerics compare
+// lexically, and a shorter identifier list ranks lower once the shared prefix is
+// equal. The parser deliberately does NOT validate semver legality (no
+// leading-zero or empty-identifier checks): it only ever sees inputs this suite
+// feeds it, and the host does the real gating with real semver.
+function dshVersionOf (input) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([^.+][^+]*)?)?(?:\+[^]+)?$/.exec(String(input).trim())
+  if (match === null) return null
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre: match[4] === undefined ? null : match[4].split('.'),
+  }
+}
+
+function dshVersionCompare (a, b) {
+  const va = dshVersionOf(a)
+  const vb = dshVersionOf(b)
+  if (va === null || vb === null) throw new Error(`not a semver shape: ${va === null ? a : b}`)
+  for (const [x, y] of [[va.major, vb.major], [va.minor, vb.minor], [va.patch, vb.patch]]) {
+    if (x !== y) return x < y ? -1 : 1
+  }
+  if (va.pre === null || vb.pre === null) return va.pre === vb.pre ? 0 : (va.pre === null ? 1 : -1)
+  const shared = Math.max(va.pre.length, vb.pre.length)
+  for (let i = 0; i < shared; i += 1) {
+    const x = va.pre[i]
+    const y = vb.pre[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    const rx = /^\d+$/.test(x) ? Number(x) : x
+    const ry = /^\d+$/.test(y) ? Number(y) : y
+    if (typeof rx === 'number' && typeof ry === 'number') {
+      if (rx !== ry) return rx < ry ? -1 : 1
+    } else if (typeof rx === 'number' || typeof ry === 'number') {
+      return typeof rx === 'number' ? -1 : 1
+    } else if (rx !== ry) {
+      return rx < ry ? -1 : 1
+    }
+  }
+  return 0
+}
+
+// An unreadable version or range shape satisfies nothing: the manifest checks
+// above already FAIL with a readable line in that case, and turning an exotic
+// future range (`^0.2.0`, `>=0.2.1 <0.3.0`, …) into a counted FAIL beats crashing
+// the suite past the point where the summary line can print.
+function dshSatisfies (version, range) {
+  const text = String(range).trim()
+  const floor = text.startsWith('>=') ? text.slice(2) : text
+  if (dshVersionOf(version) === null || dshVersionOf(floor) === null) return false
+  if (text.startsWith('>=')) return dshVersionCompare(version, floor) >= 0
+  return dshVersionCompare(version, floor) === 0
+}
+
+check(
+  'the manifest declares a top-level engines.dsh range as a non-empty string',
+  typeof manifest.engines?.dsh === 'string' && manifest.engines.dsh.trim() !== '',
+  JSON.stringify(manifest.engines)
+)
+check(
+  'the declared range is an open >= floor, not a single pinned version',
+  typeof manifest.engines?.dsh === 'string' && manifest.engines.dsh.trim().startsWith('>='),
+  JSON.stringify(manifest.engines?.dsh)
+)
+check(
+  'the comparator ranks prerelease identifiers numerically (0.2.0-rc.2 above 0.2.0-rc.1)',
+  dshVersionCompare('0.2.0-rc.2', '0.2.0-rc.1') > 0
+)
+check(
+  'the comparator ranks a release above its own prerelease (0.2.1 above 0.2.1-rc.1)',
+  dshVersionCompare('0.2.1', '0.2.1-rc.1') > 0
+)
+check(
+  'the comparator lets core fields dominate prereleases (0.2.1 above 0.2.0-rc.9)',
+  dshVersionCompare('0.2.1', '0.2.0-rc.9') > 0
+)
+// Multi-version is the point: one range, every supported version. If any of these
+// goes red the range shrank — a DSH upgrade must widen or keep it, never narrow it.
+for (const [version, why] of [
+  ['0.2.0-rc.1', 'the original floor'],
+  ['0.2.1', 'the historical stable release'],
+  ['0.2.2-rc.5', 'the DSH this upgrade runs on'],
+]) {
+  check(
+    `the engines.dsh range covers ${version} (${why})`,
+    dshSatisfies(version, manifest.engines?.dsh),
+    JSON.stringify(manifest.engines?.dsh)
+  )
+}
+// The reverse proof for the pin ban: a bare version matches only itself, so a
+// manifest pinned to one DSH version would silently stop loading on every other
+// supported one. The comparator has to be able to say so.
+check(
+  'a single-version pin would drop the other supported versions (and the suite can prove it)',
+  dshSatisfies('0.2.0-rc.1', '0.2.2-rc.5') === false && dshSatisfies('0.2.1', '0.2.2-rc.5') === false,
+  'a bare version must not satisfy the other supported versions'
 )
 
 // ------------------------------------------------------- real resolution

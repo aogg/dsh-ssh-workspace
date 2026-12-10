@@ -12,6 +12,7 @@
     "url": "https://github.com/siqyka/dsh-ssh-workspace/issues"
   },
   "engines": {
+    "dsh": ">=0.2.0-rc.1",
     "node": ">=20"
   },
   "main": "lib/index.js",
