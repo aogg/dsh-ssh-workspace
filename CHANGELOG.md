@@ -2,6 +2,12 @@
 
 本文件记录 dsh-ssh-workspace 的版本变更。0.1.16 之前的版本为未公开的本地迭代，未收录。
 
+## [未发布]
+
+### 修复
+
+- **「添加工作区」三处浮层 portal 到 body：弹窗里的滚轮不再被侧栏滚轮接管劫持**：现象是「选择本地目录」弹窗里滚轮滚不动——官方侧栏自 0.2.2-rc.5 起带滚轮交接（`dsh-client-ui-sidebar` 的 scroll-handoff 在 `[data-sidebar-scrollport]` 滚动视口上挂 `passive:false` 的 wheel 监听，`event.preventDefault()` 后改滚侧栏），而本插件以 `FLOW_PRIORITY = -100` 占用 `sidebar.workspaces.directoryFlow` 槽位，三处浮层（「添加」锚定菜单 `AddChooser`、「新建远程工作区」`RemoteWorkspaceDialog`、「选择本地目录」`LocalDirectoryBrowser`）都渲染在该滚动视口的 DOM 子树内（此前全文件 0 处 createPortal），三方叠加：弹窗上滚滚轮 → 被官方监听 preventDefault → 滚的是身后的侧栏。修法与官方 Modal 组件自己的做法对齐（Modal.tsx 即 createPortal 到 document.body，遮罩同为 z-index 1000）：三处浮层**原样**外包 `createPortal(..., document.body)`——类名、role、aria、`backdropDismiss`、点外关闭 / Esc / 快捷键全部不变，样式类名与主题变量零漂移（`sshwsp-backdrop` 仍 10 处、`...backdropDismiss(` 仍 10 处）。只 portal 侧栏这三处：main 页七个对话框在侧栏滚动视口之外本就没有劫持，且双层遮罩（如 `DefaultPathPicker` 叠在 `HostEditor` 上）靠同一父级的 DOM 顺序堆叠，嵌套层若也 portal 会破坏层级——若未来 portal 化 main 页，必须「每个顶层弹窗一个 portal、嵌套层留在父 portal 内」；`shell.overlay` 浮层与浮动二级菜单不受本条影响（后者必须是入口行的 DOM 子节点）。**教训与提醒**：今后升级 DSH，把「侧栏滚轮交接（scroll-handoff）」列入兼容核对清单；官方若给对话框子树加滚轮豁免，本修法依然成立（portal 到 body 本就是官方对话框约定）。
+
 ## [0.4.1] - 2026-11-23
 
 ### 改进
