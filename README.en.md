@@ -188,7 +188,7 @@ button on a mounted row in the "Browse workspaces" dialog.
 | `enabled` | `true` | Master switch |
 | `announceToAgent` | `false` | Whether to inject a capability description (a system-prompt section) into every agent |
 | `allowLan` | auto | LAN deployment: **follows the webserver bind by default** — enabled when it binds `0.0.0.0`, loopback-only otherwise (including no webServer); an explicit `true` / `false` wins |
-| `allowedHosts` | `[]` | Extra `Host` values to admit (with `allowLan`), e.g. when the panel is reached by a LAN hostname |
+| `allowedHosts` | follows `--trusted-host` | Extra `Host` values to admit (with `allowLan`); when unconfigured they **inherit the invocation's `--trusted-host` authorities** (`ctx.webStartup.trustedHosts`), an explicit array (including `[]` = deliberately none) wins |
 | `engine.idleTimeoutMs` | `1800000` | Recycle a connection after it stays idle this long (ms) |
 | `engine.connectTimeoutMs` | `15000` | Per-connect SSH handshake budget (ms) |
 | `engine.keepaliveIntervalMs` | `15000` | Keepalive heartbeat interval (ms) |
@@ -222,17 +222,22 @@ configuration to open the panel from the LAN. Once enabled:
   work: the browser sends the address it dialled (the host's `172.19.0.199`),
   while the container only sees its own interface (`172.21.0.199`), so
   "must be one of MY addresses" refused every such deployment;
-- a **hostname** is still admitted only when `allowedHosts` lists it: a
-  rebinding attack must send its own domain as `Host`, and that name is in no
-  list — so the anti-rebinding semantics are unchanged. Public IP literals are
-  still refused;
+- a **hostname** is still admitted only when a list holds it: an explicit
+  `allowedHosts`, or — when `allowedHosts` is unconfigured — the invocation's
+  `--trusted-host` authorities, so one name does not have to be registered
+  twice. A rebinding attack must send its own domain as `Host`, and that name
+  is in neither list — so the anti-rebinding semantics are unchanged. Public
+  IP literals are still refused; an explicit array (including `[]`) wins over
+  the inheritance;
 - a refusal also writes one warn line with the `mode`, the source address, the
   `Host` and the fix; the response body keeps its historical wording
   (`forbidden: loopback-only` / `forbidden: unexpected Host header …`), so
   check the log when debugging;
 - if the panel is reached by a name the machine's interfaces do not know (a
-  LAN hostname, a reverse-proxy spelling), add it to `allowedHosts` (case and
-  surrounding whitespace insensitive, with or without a port);
+  LAN hostname, a reverse-proxy spelling), it already works when that name is
+  among the invocation's `--trusted-host` authorities; otherwise add it to
+  `allowedHosts` (case and surrounding whitespace insensitive, with or without
+  a port);
 - the JSON content-type check on POST and the 405/415 handling are unchanged.
 
 See [SECURITY.md](./SECURITY.md) for the full security discussion.

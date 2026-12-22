@@ -25,7 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 // Pure, peer-free: the LAN switch must be checkable even on a bare checkout,
 // which is where the interesting cases (absent config, no webserver service)
 // actually happen.
-import { resolveAllowLan } from '../lib/access-policy.js'
+import { resolveAllowedHosts, resolveAllowLan } from '../lib/access-policy.js'
 
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -118,6 +118,46 @@ console.log('\n=== routes smoke ===\n')
   check('...and no longer uses the old literal comparison',
     !/allowLan: config\.allowLan === true/u.test(indexSource),
     '`allowLan: config.allowLan === true` is the line that made LAN deployments 403')
+}
+
+// ---------------------------------------------------------------------------
+// The extra-Host list is DERIVED too when unconfigured
+// ---------------------------------------------------------------------------
+// The reported friction: a browser reaching DSH through a name the invocation
+// already trusts (`--trusted-host` — a reverse proxy that rewrites the Host
+// header, a deployment hostname) passed the core fence and then hit THIS
+// plugin's fence, which demanded the same name AGAIN in `allowedHosts`. Two
+// registries for one fact, the second empty by default. Unconfigured
+// `allowedHosts` now inherits `ctx.webStartup.trustedHosts`; an explicit
+// array (including `[]`) still wins. Pure cases, mirroring the allowLan
+// block above.
+{
+  const cases = [
+    ['an explicit array wins verbatim, non-strings dropped', { configAllowedHosts: ['panel.lan', 42], startupTrustedHosts: ['cli.example'] }, ['panel.lan']],
+    ['an explicit empty array is a deliberate no-extras', { configAllowedHosts: [], startupTrustedHosts: ['cli.example'] }, []],
+    ['absent config follows the invocation authorities', { startupTrustedHosts: ['proxy.example', 'cli.example'] }, ['proxy.example', 'cli.example']],
+    ['absent config and no invocation authorities stays empty', {}, []],
+    ['a non-array config counts as unconfigured', { configAllowedHosts: 'panel.lan', startupTrustedHosts: ['cli.example'] }, ['cli.example']],
+    ['a non-array invocation value degrades to empty', { startupTrustedHosts: 'cli.example' }, []],
+  ]
+  for (const [label, input, expected] of cases) {
+    const actual = resolveAllowedHosts(input)
+    check(`resolveAllowedHosts: ${label}`, JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify(actual))
+  }
+  // The plugin must actually consult the resolver — and must read webStartup
+  // GUARDED, never through the inject list: a deployment without the web CLI
+  // never provides the service, and a declared dependency would hang the
+  // activation there. Source checks, because the wiring lives inside the
+  // `ctx.inject(['fs','webServer'])` callback this suite never runs.
+  const indexSource = readFileSync(path.join(pluginRoot, 'lib', 'index.js'), 'utf8')
+  check('lib/index.js resolves allowedHosts instead of reading the config directly',
+    /allowedHosts: resolveAllowedHosts\(\{ configAllowedHosts: config\.allowedHosts, startupTrustedHosts: webStartup\?\.trustedHosts \}\)/u.test(indexSource),
+    'the route deps no longer derive the extra hosts')
+  check('...reading webStartup guarded instead of declaring it a dependency',
+    /const webStartup = scoped\.get\('webStartup'\)/u.test(indexSource)
+      && /ctx\.inject\(\['fs', 'webServer'\]/u.test(indexSource)
+      && !/inject\(\['fs', 'webServer', 'webStartup'\]/u.test(indexSource),
+    'webStartup must stay a guarded get: injecting it would block non-web deployments')
 }
 
 // routes.js pulls the SFTP primitives from remote-fs.js, which resolves the DSH

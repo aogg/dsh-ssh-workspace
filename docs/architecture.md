@@ -507,7 +507,9 @@ release → 校验 → 暂存 `runtime/niubash/` + `manifest.json` → 运行时
   `allowLan` 生效时（显式 `true`，或 webserver 绑 `0.0.0.0` 时的缺省，见
   `lib/access-policy.js`）来源放宽到私网段，`Host` 接受本机网卡地址、
   `allowedHosts` 与**私网 IP 字面量**（Docker 端口映射 / 反代下浏览器发的是宿主
-  地址）；**主机名**仍只认 `allowedHosts`，rebinding 语义不变。被拒的请求会写一条
+  地址）；**主机名**只认名单——未配置 `allowedHosts` 时继承启动参数
+  `--trusted-host` 的受信任域名（`ctx.webStartup.trustedHosts`，与主程序围栏同一份
+  登记，显式配置优先），rebinding 语义不变。被拒的请求会写一条
   warn 日志（mode / 来源 / Host / 修复建议），响应措辞保持历史字符串。
 - POST 路由（`hosts/save`、`hosts/delete`、`hosts/forget-key`、
   `hosts/disconnect`、`test`、`probe`、`mount`、`unmount`、`enable`、转发七条、

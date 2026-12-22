@@ -170,7 +170,7 @@ npm ci          # ssh2 是直接依赖，不随 clone 到位
 | `enabled` | `true` | 总开关 |
 | `announceToAgent` | `false` | 是否向每个 agent 注入能力说明（系统提示词段落） |
 | `allowLan` | 自动 | 局域网部署：**缺省跟随 webserver 绑定**——绑 `0.0.0.0` 时开启，其它（含未配置 webServer）保持仅回环；显式 `true` / `false` 优先 |
-| `allowedHosts` | `[]` | 额外放行的 `Host` 值（配合 `allowLan`，如面板经局域网主机名访问时） |
+| `allowedHosts` | 跟随 `--trusted-host` | 额外放行的 `Host` 值（配合 `allowLan`）；**未配置时继承 DSH 启动参数 `--trusted-host` 的受信任域名**（`ctx.webStartup.trustedHosts`），显式数组（含 `[]` = 刻意不放行额外域名）优先 |
 | `engine.idleTimeoutMs` | `1800000` | 连接空闲超过该时长后回收（毫秒） |
 | `engine.connectTimeoutMs` | `15000` | 单次 SSH 连接握手超时（毫秒） |
 | `engine.keepaliveIntervalMs` | `15000` | keepalive 心跳间隔（毫秒） |
@@ -196,9 +196,11 @@ npm ci          # ssh2 是直接依赖，不随 clone 到位
   可带端口）。第三类是为 Docker 端口映射 / `ssh -L` / 反向代理准备的：浏览器发的是
   它拨号的那个地址（例如宿主的 `172.19.0.199`），而容器只看得见自己的网卡
   （`172.21.0.199`），按「必须是本机网卡地址」判定时这类部署会被全拒；
-- **主机名**仍然只认 `allowedHosts` 里列出的：rebinding 攻击必须把攻击者自己的域名
-  当 `Host` 发送，域名不在白名单里就被拒，所以防 rebinding 语义没有变；公网 IP 字面量
-  也仍被拒绝；
+- **主机名**仍然只认名单里的：显式配置的 `allowedHosts`，或（未配置 `allowedHosts`
+  时）DSH 启动参数 `--trusted-host` 登记的受信任域名——同一域名不必在命令行和插件
+  两处重复登记。rebinding 攻击必须把攻击者自己的域名当 `Host` 发送，攻击者域名既不
+  在启动参数里也不在 `allowedHosts` 里，所以防 rebinding 语义没有变；公网 IP 字面量
+  也仍被拒绝；显式配置（含 `[]`）优先于继承；
 - 被拒绝时服务端会写一条 warn 日志，带上 `mode`、来源地址、`Host` 与修复建议——
   响应体保持历史措辞不变（`forbidden: loopback-only` / `forbidden: unexpected Host
   header …`），排查请看日志；

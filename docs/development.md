@@ -24,7 +24,7 @@
 | `lib/transfer.js` | 文件传输：本机 ↔ 远端的流式 SFTP 拷贝与目录树上传（原子发布） |
 | `lib/store.js` | `$DSH_HOME/dsh-ssh.json` 存储：校验、合并（保留未知字段）、原子写 |
 | `lib/routes.js` | 浏览器半边的 39 条 HTTP 路由（hosts / save / default-path / delete / forget-key / disconnect / test / probe / ls / status / mount / unmount / enable / agent-prompts ×5 / skill / niubash status + init + cancel / injected / floating ×5 / forward / unforward / forward-save / toggle / delete / remember / forward-probe / settings / transfer / download / upload）；引擎错误的 `routeErrorPayload` 把结构化主机密钥拒绝（`code` + `mismatch` 双指纹）随错误体透传 |
-| `lib/access-policy.js` | 浏览器路由的 LAN 开关：`allowLan` 三态（显式 true/false 优先，缺省跟随 `webserver.host === '0.0.0.0'`）。纯函数、无宿主依赖，所以「忘了写开关」这个最常见的部署状态能被测试直接执行，而不是只能靠一台真机撞上 403 |
+| `lib/access-policy.js` | 浏览器路由的 LAN 开关：`allowLan` 三态（显式 true/false 优先，缺省跟随 `webserver.host === '0.0.0.0'`）；`resolveAllowedHosts` 同款纯函数：`allowedHosts` 显式数组优先，未配置时继承启动参数 `--trusted-host` 的受信任域名（`ctx.webStartup.trustedHosts`）。纯函数、无宿主依赖，所以「忘了写开关」这个最常见的部署状态能被测试直接执行，而不是只能靠一台真机撞上 403 |
 | `lib/shell.js` | 远端持久 shell 会话：`cd` / 导出变量 / 后台任务跨调用保留 |
 | `lib/tools.js` | 11 个 `ssh_workspace_*` Agent 工具（schema / 渲染 / 执行） |
 | `lib/win-bash.js` | Windows 主机 bash 解析：候选清单（Git / scoop / chocolatey / MSYS2，env 占位符远端展开）、Niubash 三级默认放置探测（项目根 / 用户目录 / 旧部署根，`manifest.json` + bash.exe 都在才算）、`where bash` 探测脚本与解析、WSL 启动器排除、`--version` 实测、`bashCwdOf` 盘符拼写、provisioned 载荷的 PATH 前缀；探测命中 Niubash 放置时写入引擎 presence 缓存（注入门控用） |

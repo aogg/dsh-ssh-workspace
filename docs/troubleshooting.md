@@ -151,7 +151,7 @@ host "别名" (user@host:port): <一句话摘要>
 4. **主机密钥不匹配**：连接被拒，错误信息为「the server presented a different host key than the one recorded on first connect」并列出 `recorded` / `presented` 两个指纹。含义：该主机本次出示的密钥与首次连接时记录的（`dsh-ssh.json` 的 `knownHosts` 段）不一致——可能是主机重装系统或合法轮换了密钥，也可能是中间人。**先与管理员核对新指纹**；确认可信后就地恢复：目录对话框 / 主机卡片 / 编辑器里吃到这个拒绝的错误态自带「忘记此主机密钥并重试」（确认后清记录并自动重试刚才的列表或测试，见 [ui.md](./ui.md) 的「主机密钥不匹配的就地恢复」）；也可在「远程工作区」面板对该主机执行独立的「忘记主机密钥」，再重连（重新 TOFU 记录）。若没有预期的密钥变更，不要继续连接。
 5. **jump host / ProxyCommand 被拒**：插件不支持跳板，`resolve` 会直接报错说明。改用无跳板的主机条目，或换用其它工具连接该主机。
 6. **端口 / 网络**：确认 `host` 与 `port` 可达；本地 `ssh -p <port> user@host` 能连通的话，插件侧再查凭据与配置来源（store 覆盖 `~/.ssh/config`，同别名以 store 为准）。
-7. **面板接口 403 / 请求被拒**：宿主路由默认只服务本机（回环地址且 `Host` 头为本机监听的 `localhost`/`127.0.0.1`/`[::1]` 拼写）。`allowLan` 缺省跟随 webserver 绑定：webserver 绑 `0.0.0.0` 时自动放宽到私网来源，并接受本机网卡地址 / `allowedHosts` / 私网 IP 字面量（Docker 端口映射、`ssh -L`、反向代理都属于这一类）；**主机名**仍需加进 `allowedHosts`。所以经反代或自定义域名访问 DSH 界面被拒时：先把该域名加进 `allowedHosts`，再重启；仍被拒就看服务端日志里那条 `ssh-workspace: refused …`（带 mode / 来源地址 / Host / 修复建议）。这仍是防 DNS rebinding 的围栏，不是故障。
+7. **面板接口 403 / 请求被拒**：宿主路由默认只服务本机（回环地址且 `Host` 头为本机监听的 `localhost`/`127.0.0.1`/`[::1]` 拼写）。`allowLan` 缺省跟随 webserver 绑定：webserver 绑 `0.0.0.0` 时自动放宽到私网来源，并接受本机网卡地址 / `allowedHosts` / 私网 IP 字面量（Docker 端口映射、`ssh -L`、反向代理都属于这一类）；**主机名**只认名单——未配置 `allowedHosts` 时继承 DSH 启动参数 `--trusted-host` 的受信任域名（与主程序围栏同一份登记），显式配置（含 `[]`）优先。所以经反代或自定义域名访问 DSH 界面被拒时：先确认该域名是否已在启动参数里登记（未配置 `allowedHosts` 时会自动继承）；不在就把它加进 `allowedHosts` 再重启；仍被拒就看服务端日志里那条 `ssh-workspace: refused …`（带 mode / 来源地址 / Host / 修复建议）。这仍是防 DNS rebinding 的围栏，不是故障。
 
 ## 已知限制
 
